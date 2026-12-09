@@ -3,8 +3,11 @@
  * Copy this file to both worker/src/ and client/ when updating.
  */
 
-/** Bump when making breaking protocol changes. v3 added app-level ping/pong keepalive. */
-export const PROTOCOL_VERSION = 3;
+/**
+ * Bump when making breaking protocol changes. v3 added app-level ping/pong keepalive.
+ * v4 added Cc recipients: `cc` on REST send and `SendEmailResult.cc`.
+ */
+export const PROTOCOL_VERSION = 4;
 /** Minimum version the server accepts. */
 export const MIN_PROTOCOL_VERSION = 2;
 /** Clients at or above this version keep the connection alive with their own ping/pong. */
@@ -120,6 +123,8 @@ export interface SendEmailResult {
 	success: boolean;
 	/** Recipient address */
 	to: string;
+	/** Agent-supplied Cc addresses after normalisation (lowercase, deduped). Omitted when none. Excludes the owner copy auto-sent mail adds. */
+	cc?: string[];
 	/** Email subject */
 	subject: string;
 	/** Message-ID header assigned by the mail system */

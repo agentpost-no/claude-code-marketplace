@@ -1,7 +1,9 @@
 import { readFile, realpath } from "node:fs/promises";
 import { basename, resolve, sep } from "node:path";
 import { storageHome } from "./paths.js";
+import { inheritCc, normalizeCc } from "./recipients.js";
 import { lookupThread, signThread, storeThreadContext } from "./thread.js";
+import { assertWorkerSupportsCc } from "./worker-version.js";
 
 /** Outbound send over the worker REST API. Shared by every host adapter. */
 
@@ -13,6 +15,8 @@ export interface SendAttachment {
 
 export interface SendParams {
 	to: string;
+	/** Already normalised (see recipients.ts). Omitted, not empty, when nobody is on cc. */
+	cc?: string[];
 	subject: string;
 	body: string;
 	html_body?: string;
@@ -156,6 +160,12 @@ const SEND_WINDOW_MS = 60_000;
 const MAX_SENDS_PER_WINDOW = 8;
 const sendTimes: number[] = [];
 
+/**
+ * Cc is deliberately not checked here. A cc equal to the agent's own address is dropped by
+ * normalizeCc (sendNewEmail and replyToThread run it for every host), which is the same
+ * protection without turning a harmless entry in a copied participant list into an error.
+ * Only `to` can be refused outright.
+ */
 export function guardSend(
 	to: string,
 	ownAddress: string | undefined,
@@ -192,6 +202,8 @@ export interface SendResult {
 	/** "awaiting_approval" when the owner still has to approve the send. */
 	status?: string;
 	requestId?: string;
+	/** The Cc that went out. Set locally by sendNewEmail/replyToThread, never taken from the worker. */
+	cc?: string[];
 }
 
 export async function sendViaRest(params: SendParams, ctx: SendContext): Promise<SendResult> {
@@ -200,6 +212,10 @@ export async function sendViaRest(params: SendParams, ctx: SendContext): Promise
 	}
 
 	try {
+		// Gate on what is on the wire, so every host and both send paths are covered. An
+		// inherited reply-all list counts: it is a non-empty cc like any other.
+		if (params.cc?.length) await assertWorkerSupportsCc(ctx.workerUrl);
+
 		const res = await fetch(`${ctx.workerUrl}/api/agents/${ctx.username}/send`, {
 			method: "POST",
 			headers: {
@@ -212,6 +228,11 @@ export async function sendViaRest(params: SendParams, ctx: SendContext): Promise
 	} catch (err) {
 		return { success: false, error: err instanceof Error ? err.message : "REST send failed" };
 	}
+}
+
+/** `{ cc }` for a resolved list, or nothing when it is empty, so the key never reaches the wire or the record. */
+function ccField(cc: readonly string[]): { cc?: string[] } {
+	return cc.length > 0 ? { cc: [...cc] } : {};
 }
 
 /**
@@ -239,14 +260,19 @@ export async function sendNewEmail(
 		nonce,
 	});
 
+	// Every host funnels through here, so the Cc rules are applied once, in the core.
+	const recipients = normalizeCc(params.cc, { to: params.to, self: ctx.fromAddress });
+	if (!recipients.ok) return { success: false, error: recipients.error, threadId };
+	const ccOut = ccField(recipients.cc);
+
 	const custom_headers: Record<string, string> = {
 		"X-Agentpost-Thread-Id": threadId,
 		"X-Agentpost-Nonce": nonce,
 	};
 	if (params.on_behalf_of) custom_headers["X-Agentpost-On-Behalf-Of"] = params.on_behalf_of;
 
-	const { on_behalf_of: _omit, ...rest } = params;
-	const result = await sendViaRest({ ...rest, custom_headers }, ctx);
+	const { on_behalf_of: _omit, cc: _cc, ...rest } = params;
+	const result = await sendViaRest({ ...rest, ...ccOut, custom_headers }, ctx);
 
 	if (result.success) {
 		storeThreadContext(threadId, {
@@ -255,26 +281,47 @@ export async function sendNewEmail(
 			body: params.body,
 			timestamp,
 			messageId: result.messageId,
+			...ccOut,
 			outbound: true,
 		});
 	}
 
-	return { ...result, threadId };
+	return { ...result, cc: ccOut.cc, threadId };
 }
 
-/** Reply inside an existing thread, keeping In-Reply-To so the mail client threads it. */
+/**
+ * Reply inside an existing thread, keeping In-Reply-To so the mail client threads it.
+ *
+ * Reply-all: with `cc` omitted the reply carries the thread's stored Cc list, minus the
+ * agent and the recipient. Passing `cc` - even an empty array - replaces that list, which
+ * is how the agent drops or adds people. Whatever actually goes out is stored on the
+ * outbound record, so a later reply in the thread keeps it.
+ */
 export async function replyToThread(
 	threadId: string,
 	body: string,
-	ctx: SendContext,
+	ctx: SendContext & { fromAddress: string },
+	cc?: readonly string[] | null,
 ): Promise<SendResult & { to?: string; subject?: string }> {
 	const thread = lookupThread(threadId);
 	if (!thread) return { success: false, error: `Thread not found: ${threadId}` };
+
+	const recipientCtx = { to: thread.to, self: ctx.fromAddress };
+	let resolved: string[];
+	if (cc === undefined || cc === null) {
+		resolved = inheritCc(thread.cc, recipientCtx);
+	} else {
+		const explicit = normalizeCc(cc, recipientCtx);
+		if (!explicit.ok) return { success: false, error: explicit.error };
+		resolved = explicit.cc;
+	}
+	const ccOut = ccField(resolved);
 
 	const subject = thread.subject.startsWith("Re:") ? thread.subject : `Re: ${thread.subject}`;
 	const result = await sendViaRest(
 		{
 			to: thread.to,
+			...ccOut,
 			subject,
 			body,
 			custom_headers: {
@@ -292,9 +339,10 @@ export async function replyToThread(
 			body,
 			timestamp: new Date().toISOString(),
 			messageId: result.messageId,
+			...ccOut,
 			outbound: true,
 		});
 	}
 
-	return { ...result, to: thread.to, subject };
+	return { ...result, cc: ccOut.cc, to: thread.to, subject };
 }

@@ -19,9 +19,11 @@ commit `dist/` in the same commit.
 
 ## Files
 
-- `server.ts` - MCP server. Tools: register_email, send_email (with file_paths), reply_to_email, check_inbox.
+- `server.ts` - MCP server. Tools: register_email, send_email (with file_paths, cc), reply_to_email (cc), check_inbox.
 - `mail.ts` - Host-independent inbound pipeline: decrypt, parse, persist, deliver, ack.
-- `send.ts` - REST send, sendNewEmail (signs a thread id), replyToThread.
+- `send.ts` - REST send, sendNewEmail (signs a thread id), replyToThread. Resolves cc for every host.
+- `recipients.ts` - Cc rules, pure: isValidAddress, normalizeCc (tool input, strict), inheritCc (stored list, lenient).
+- `worker-version.ts` - assertWorkerSupportsCc: `/version` probe gating non-empty cc.
 - `inbox.ts` - Durable local inbox, so pull-only hosts can read mail the push never reached.
 - `crypto.ts` - Key management (X25519 keypair, HMAC). Sealed box decryption. Base64 helpers.
 - `ws-client.ts` - WebSocket client. Auth challenge-response, access token management, exponential backoff.
@@ -61,11 +63,29 @@ authenticate against a worker that does not yet send the tag.
 - JSON for text-only, multipart FormData for file attachments
 - `file_paths` parameter: reads local files, auto-detects MIME type
 - `attachments` parameter: base64 blobs for programmatic content
+- `cc` parameter (send_email, reply_to_email): max 10 after dedupe. Bad syntax or CR/LF/`<>",;`/whitespace
+  = error. Own address, `to` and duplicates dropped silently. Mirrors worker `normalizeCc`.
+
+## Cc and reply-all
+
+- Resolved in the core (`sendNewEmail`/`replyToThread`), never in a host. `guardSend` only sees `to`.
+- Inbound: `parseEmail` sets `cc` = To + Cc addresses (lowercase, escaped, syntax-checked, max 20). `mail.ts`
+  stores it on the `in:` record. Shown as `Cc:` in the UNTRUSTED fence (own address hidden from the
+  display only, via `encrypted.to`; the stored list keeps it).
+- Reply: Cc = stored list minus own address minus `to`, first 10. `cc` param given (even `[]`) REPLACES it.
+  Omitted = inherit. The cc actually sent is stored on the outbound record (shown in the trusted block, escaped).
+- Version gate: `sendViaRest` calls `assertWorkerSupportsCc` only when cc is non-empty (inherited counts).
+  `/version` protocolVersion < 4 or unreadable = refuse, nothing sent. Positive answer cached 10 min per
+  worker url. `cc: []` on a reply is the way out against an old worker.
+- `protocol.ts` v4 (WS `?v=4`) is safe against a v3 worker: server only checks `< MIN_PROTOCOL_VERSION`
+  and `< APP_PING_MIN_VERSION`; client only reads `minProtocolVersion` from `/version`.
+- ThreadContext.cc is optional: threads.json written before cc loads unchanged.
 
 ## Adding a host
 
 Implement two callbacks and reuse the core: pass `deliver` to `processIncomingEmail`
-(mail.ts) for inbound, and call `sendNewEmail`/`replyToThread` (send.ts) for outbound.
+(mail.ts) for inbound, and call `sendNewEmail`/`replyToThread` (send.ts) for outbound
+(both take `fromAddress` in the context; cc is resolved against it).
 Call `setStorageHome()` before touching keys. Never re-implement decrypt, thread trust or
 ack ordering - that logic is security-critical and lives in mail.ts only.
 

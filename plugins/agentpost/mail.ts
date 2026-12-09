@@ -86,11 +86,18 @@ export async function processIncomingEmail(encrypted: EncryptedEmail, deps: Inco
 			subject: escapeUntrusted(email.subject).slice(0, 320),
 			body: email.textBody,
 			links: email.links.length > 0 ? email.links : undefined,
+			// Already escaped and syntax-checked by the parser. Replies start from this list
+			// (reply-all), which is why it is stored rather than re-read from the mail.
+			cc: email.cc.length > 0 ? email.cc : undefined,
 			timestamp: encrypted.receivedAt,
 			messageId: encrypted.emailMessageId,
 		});
 
-		const content = formatEmailContent(email, threadContext);
+		// The agent's own address is on every mail it receives. The stored list keeps it (the
+		// reply removes it), but showing it as Cc reads as "I was only copied".
+		const self = encrypted.to.trim().toLowerCase();
+		const shown = email.cc.includes(self) ? { ...email, cc: email.cc.filter((a) => a !== self) } : email;
+		const content = formatEmailContent(shown, threadContext);
 
 		const meta: Record<string, string> = {
 			source: "email",

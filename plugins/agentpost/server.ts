@@ -7,6 +7,7 @@ import { type IncomingMailItem, processIncomingEmail } from "./mail.js";
 import { formatDeliveryNotification } from "./notice.js";
 import { attachmentsDir, configPath } from "./paths.js";
 import type { DeliveryNotification, EncryptedEmail } from "./protocol.js";
+import { formatCcNote } from "./recipients.js";
 import { attachmentsFromPaths, guardSend, replyToThread, type SendContext, sendNewEmail } from "./send.js";
 import { getWorkerUrl, loadConfig, register, saveConfig } from "./store.js";
 import { getAllMessageIds, lookupThread } from "./thread.js";
@@ -85,6 +86,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
 				type: "object" as const,
 				properties: {
 					to: { type: "string", description: "Recipient email address" },
+					cc: { type: "array", description: "CC recipients (max 10)", items: { type: "string" } },
 					subject: { type: "string", description: "Email subject (UTF-8, supports æøå)" },
 					body: { type: "string", description: "Plain text email body (UTF-8, supports æøå)" },
 					html_body: {
@@ -144,12 +146,19 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
 		},
 		{
 			name: "reply_to_email",
-			description: "Reply to an existing email thread. Supports full UTF-8 (including æ, ø, å).",
+			description:
+				"Reply to an existing email thread. Replies to all: the thread's Cc list is kept (the result lists who got it). Supports full UTF-8 (including æ, ø, å).",
 			inputSchema: {
 				type: "object" as const,
 				properties: {
 					thread_id: { type: "string", description: "Thread ID from the original email notification" },
 					body: { type: "string", description: "Plain text reply body (UTF-8, supports æøå)" },
+					cc: {
+						type: "array",
+						description:
+							"CC recipients (max 10). Replaces the thread's Cc list when given; [] replies to the sender only. Omit to keep it.",
+						items: { type: "string" },
+					},
 				},
 				required: ["thread_id", "body"],
 			},
@@ -256,8 +265,9 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
 		}
 
 		case "send_email": {
-			const { to, subject, body, html_body, on_behalf_of, footer_language, attachments, file_paths } = args as {
+			const { to, cc, subject, body, html_body, on_behalf_of, footer_language, attachments, file_paths } = args as {
 				to: string;
+				cc?: string[];
 				subject: string;
 				body: string;
 				html_body?: string;
@@ -282,6 +292,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
 			const result = await sendNewEmail(
 				{
 					to,
+					cc,
 					subject,
 					body,
 					html_body,
@@ -295,29 +306,29 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
 			if (result.success) {
 				if (result.status === "awaiting_approval") {
 					return toolOk(
-						`Email to ${to} is queued and awaiting owner approval. The email has NOT been sent yet. Do NOT tell the user to check their inbox. You will receive an automatic notification when the owner approves or rejects it. Thread ID: ${result.threadId}`,
+						`Email to ${to}${formatCcNote(result.cc)} is queued and awaiting owner approval. The email has NOT been sent yet. Do NOT tell the user to check their inbox. You will receive an automatic notification when the owner approves or rejects it. Thread ID: ${result.threadId}`,
 					);
 				}
-				return toolOk(`Email sent to ${to}. Thread ID: ${result.threadId}`);
+				return toolOk(`Email sent to ${to}${formatCcNote(result.cc)}. Thread ID: ${result.threadId}`);
 			}
 			return toolError(`Failed to send email: ${result.error}`);
 		}
 
 		case "reply_to_email": {
-			const { thread_id, body } = args as { thread_id: string; body: string };
+			const { thread_id, body, cc } = args as { thread_id: string; body: string; cc?: string[] };
 			const thread = lookupThread(thread_id);
 			const blocked = thread ? guardSend(thread.to, config.email, (m) => console.error(`[agentpost] ${m}`)) : null;
 			if (blocked) return toolError(blocked.error);
 
-			const result = await replyToThread(thread_id, body, sendContext(config));
+			const result = await replyToThread(thread_id, body, { ...sendContext(config), fromAddress: config.email }, cc);
 
 			if (result.success) {
 				if (result.status === "awaiting_approval") {
 					return toolOk(
-						`Reply to ${result.to} is queued and awaiting owner approval. The reply has NOT been sent yet. Do NOT tell the user to check their inbox. You will receive an automatic notification when the owner approves or rejects it. Thread ID: ${thread_id}`,
+						`Reply to ${result.to}${formatCcNote(result.cc)} is queued and awaiting owner approval. The reply has NOT been sent yet. Do NOT tell the user to check their inbox. You will receive an automatic notification when the owner approves or rejects it. Thread ID: ${thread_id}`,
 					);
 				}
-				return toolOk(`Reply sent to ${result.to} in thread ${thread_id}`);
+				return toolOk(`Reply sent to ${result.to}${formatCcNote(result.cc)} in thread ${thread_id}`);
 			}
 			return toolError(`Failed to send reply: ${result.error}`);
 		}
