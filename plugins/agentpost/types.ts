@@ -26,6 +26,11 @@ export interface ParsedEmail {
 	messageId: string;
 	inReplyTo?: string;
 	references?: string;
+	/**
+	 * Authentication-Results stamped by our receiving MX (Cloudflare Email Routing), or
+	 * undefined if none was found in its trace block. See receiverAuthResults.
+	 */
+	authResults?: string;
 	/** Primary body. If the email has an HTML part, this is the markdown conversion so link URLs are preserved. */
 	textBody: string;
 	htmlBody?: string;

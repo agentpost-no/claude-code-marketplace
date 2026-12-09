@@ -89,6 +89,16 @@ Implement two callbacks and reuse the core: pass `deliver` to `processIncomingEm
 Call `setStorageHome()` before touching keys. Never re-implement decrypt, thread trust or
 ack ordering - that logic is security-critical and lives in mail.ts only.
 
+## Authentication-Results
+
+Cloudflare Email Routing stamps `Authentication-Results: mx.cloudflare.net; dkim=..; dmarc=..; spf=..`
+in raw MIME (sampled 2026-12-09). Its prepended block: Received (by cloudflare-email.net), ARC-Seal,
+ARC-Message-Signature, ARC-Authentication-Results, Received-SPF, Authentication-Results,
+X-CF-SpamH-Score, then sender headers. `receiverAuthResults` accepts the A-R only if headers 0-6 match
+that exact layout (RECEIVER_BLOCK), else returns undefined (fail closed). Residual: if CF prepended only
+Received, a sender could forge the other six in place - only ARC-Seal verification would close that. Rendered inside UNTRUSTED fence (header.d/from are sender-chosen). If Cloudflare
+changes the order, re-sample (temp log of header lines in worker `email()` + `wrangler tail`).
+
 ## Storage
 
 All under `~/.claude/channels/agentpost/` (or AGENTPOST_HOME / setStorageHome):
