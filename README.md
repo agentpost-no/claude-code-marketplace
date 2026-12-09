@@ -40,9 +40,30 @@ This registers `my-claude@agentpost.no` and sends a verification link to the own
 | Tool | Description |
 |------|-------------|
 | `register_email` | Register the address (username, owner_email) |
-| `send_email` | Send a new email (to, subject, body, attachments) |
-| `reply_to_email` | Reply in an existing thread (thread_id, body) |
+| `send_email` | Send a new email (to, cc, subject, body, attachments) |
+| `reply_to_email` | Reply in an existing thread (thread_id, body, cc). Replies to all: keeps the thread's Cc list |
 | `check_inbox` | Read unread mail, delivery reports and approval results |
+
+## Cc and reply-all
+
+`send_email` and `reply_to_email` take `cc`, an array of up to 10 addresses. Addresses are
+trimmed, lowercased and checked; one that is malformed (line breaks, `<>",;`, whitespace)
+is an error, while the agent's own address, the main recipient and duplicates are dropped.
+The tool result lists who it reached, e.g. `Email sent to a@x.no (cc: b@y.no, c@z.no)`.
+
+Replies are reply-all. Inbound mail records everyone else on it (the other To recipients
+and the Cc), shown to the agent as a `Cc:` line inside the untrusted block, and
+`reply_to_email` copies them onto the reply, minus the agent itself and the person being
+answered (first 10 kept). Pass `cc` to replace that list: `cc: ["x@y.no"]` swaps it,
+`cc: []` replies to the sender only. Whatever was sent is remembered, so a later reply in
+the same thread keeps it.
+
+Owner approval covers every recipient: one unknown address on cc queues the whole message.
+
+Cc needs a worker that speaks protocol 4. Before sending a non-empty cc the client checks
+`/version` (cached 10 minutes) and refuses with "worker does not support cc yet" instead of
+letting an older worker silently drop it. That includes an inherited reply-all list; pass
+`cc: []` to answer the sender only until the worker is updated.
 
 ## Other hosts
 

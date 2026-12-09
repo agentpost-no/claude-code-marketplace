@@ -1,5 +1,6 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/channel-core";
 import { Type } from "typebox";
+import { formatCcNote } from "../../../plugins/agentpost/recipients.js";
 import { getRuntime } from "./registry.js";
 
 /**
@@ -25,9 +26,10 @@ export function registerTools(api: OpenClawPluginApi): void {
 		name: "agentpost_send_email",
 		label: "Send email",
 		description:
-			"Send a real email through agentpost, with a subject line and attachments. Use this instead of a plain channel message when the subject matters, when the recipient is outside an existing conversation, or when the message needs an HTML alternative. The owner approves outbound mail unless the recipient is already a trusted contact - a queued message has not been sent yet, so do not tell anyone to check their inbox until approval is confirmed.",
+			"Send a real email through agentpost, with a subject line and attachments. Use this instead of a plain channel message when the subject matters, when the recipient is outside an existing conversation, or when the message needs an HTML alternative. The owner approves outbound mail unless every recipient (to and cc) is already a trusted contact - a queued message has not been sent yet, so do not tell anyone to check their inbox until approval is confirmed.",
 		parameters: Type.Object({
 			to: Type.String({ description: "Recipient email address." }),
+			cc: Type.Optional(Type.Array(Type.String(), { description: "CC recipients (max 10)." })),
 			subject: Type.String({ description: "Subject line. Supports full UTF-8." }),
 			body: Type.String({ description: "Plain text body. Supports full UTF-8." }),
 			html_body: Type.Optional(
@@ -60,10 +62,12 @@ export function registerTools(api: OpenClawPluginApi): void {
 			status: Type.String(),
 			threadId: Type.Optional(Type.String()),
 			messageId: Type.Optional(Type.String()),
+			cc: Type.Optional(Type.Array(Type.String())),
 		}),
 		async execute(_id, params) {
-			const { to, subject, body, html_body, on_behalf_of, footer_language, attachments, account } = params as {
+			const { to, cc, subject, body, html_body, on_behalf_of, footer_language, attachments, account } = params as {
 				to: string;
+				cc?: string[];
 				subject: string;
 				body: string;
 				html_body?: string;
@@ -84,6 +88,7 @@ export function registerTools(api: OpenClawPluginApi): void {
 
 			const result = await runtime.sendEmail({
 				to,
+				cc,
 				subject,
 				body,
 				html_body,
@@ -104,14 +109,15 @@ export function registerTools(api: OpenClawPluginApi): void {
 				status: result.status ?? "sent",
 				threadId: result.threadId,
 				messageId: result.messageId,
+				cc: result.cc,
 			};
 			return {
 				content: [
 					{
 						type: "text",
 						text: queued
-							? `Queued for the owner's approval. It has NOT been sent yet; you will be told when it is approved or rejected. Thread: ${result.threadId}`
-							: `Sent to ${to}. Thread: ${result.threadId}`,
+							? `Queued for the owner's approval${formatCcNote(result.cc)}. It has NOT been sent yet; you will be told when it is approved or rejected. Thread: ${result.threadId}`
+							: `Sent to ${to}${formatCcNote(result.cc)}. Thread: ${result.threadId}`,
 					},
 				],
 				details,
@@ -123,15 +129,30 @@ export function registerTools(api: OpenClawPluginApi): void {
 		name: "agentpost_reply",
 		label: "Reply to email",
 		description:
-			"Reply inside an existing email thread, keeping its subject and threading. Use the thread id from the message you are answering. Inbound mail arrives as a notification, not as a thread you can answer by talking - replying is this call. The owner approves outbound mail unless the recipient is a trusted contact.",
+			"Reply inside an existing email thread, keeping its subject and threading. Use the thread id from the message you are answering. Inbound mail arrives as a notification, not as a thread you can answer by talking - replying is this call. Replies to all: the thread's Cc list is kept, and the result lists who got it. The owner approves outbound mail unless every recipient is a trusted contact.",
 		parameters: Type.Object({
 			thread_id: Type.String({ description: "Thread id from the inbound message you are replying to." }),
 			body: Type.String({ description: "Reply body, plain text. Supports full UTF-8." }),
+			cc: Type.Optional(
+				Type.Array(Type.String(), {
+					description:
+						"CC recipients (max 10). Replaces the thread's Cc list when given; [] replies to the sender only. Omit to keep it.",
+				}),
+			),
 			account: Type.Optional(Type.String({ description: "Account id, when more than one is configured." })),
 		}),
-		outputSchema: Type.Object({ status: Type.String(), to: Type.Optional(Type.String()) }),
+		outputSchema: Type.Object({
+			status: Type.String(),
+			to: Type.Optional(Type.String()),
+			cc: Type.Optional(Type.Array(Type.String())),
+		}),
 		async execute(_id, params) {
-			const { thread_id, body, account } = params as { thread_id: string; body: string; account?: string };
+			const { thread_id, body, cc, account } = params as {
+				thread_id: string;
+				body: string;
+				cc?: string[];
+				account?: string;
+			};
 			const runtime = getRuntime(account);
 			if (!runtime) {
 				return {
@@ -141,7 +162,7 @@ export function registerTools(api: OpenClawPluginApi): void {
 				};
 			}
 
-			const result = await runtime.reply({ threadId: thread_id, body });
+			const result = await runtime.reply({ threadId: thread_id, body, cc });
 			if (!result.success) {
 				return {
 					content: [{ type: "text", text: `Reply failed: ${result.error}` }],
@@ -156,11 +177,11 @@ export function registerTools(api: OpenClawPluginApi): void {
 					{
 						type: "text",
 						text: queued
-							? `Reply to ${result.to} is queued for the owner's approval. It has NOT been sent yet.`
-							: `Replied to ${result.to}.`,
+							? `Reply to ${result.to}${formatCcNote(result.cc)} is queued for the owner's approval. It has NOT been sent yet.`
+							: `Replied to ${result.to}${formatCcNote(result.cc)}.`,
 					},
 				],
-				details: { status: result.status ?? "sent", to: result.to },
+				details: { status: result.status ?? "sent", to: result.to, cc: result.cc },
 			};
 		},
 	});

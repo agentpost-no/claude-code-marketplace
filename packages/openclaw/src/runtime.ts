@@ -57,6 +57,8 @@ export interface MailRuntime {
 	/** Compose a real email: subject line, optional HTML alternative, attachments. */
 	sendEmail: (params: {
 		to: string;
+		/** CC recipients, max 10. Normalised in the core: own address and `to` are dropped. */
+		cc?: string[];
 		subject: string;
 		body: string;
 		html_body?: string;
@@ -67,8 +69,15 @@ export interface MailRuntime {
 		/** Already-encoded blobs, for content the agent generated rather than read. */
 		attachments?: SendAttachment[];
 	}) => Promise<SendResult & { threadId?: string }>;
-	/** Reply inside a known thread, keeping the subject and the In-Reply-To chain. */
-	reply: (params: { threadId: string; body: string }) => Promise<SendResult & { to?: string; subject?: string }>;
+	/**
+	 * Reply inside a known thread, keeping the subject and the In-Reply-To chain. Replies to
+	 * all: the thread's Cc list is kept unless `cc` is given, which replaces it ([] drops it).
+	 */
+	reply: (params: {
+		threadId: string;
+		body: string;
+		cc?: string[];
+	}) => Promise<SendResult & { to?: string; subject?: string }>;
 	/** Unread inbound mail and notices, marked read as they are returned. */
 	readInbox: (limit: number) => { taken: InboxEntry[]; remaining: number };
 }
@@ -250,7 +259,7 @@ export function createMailRuntime(account: AgentpostAccount, cb: MailRuntimeCall
 			// A known thread id means this is an answer to mail we hold, so keep the
 			// subject and In-Reply-To chain rather than starting a fresh conversation.
 			if (threadId && lookupThread(threadId) && !attachments?.length) {
-				const replied = await replyToThread(threadId, text, sendContext());
+				const replied = await replyToThread(threadId, text, { ...sendContext(), fromAddress: config.email });
 				return { ...replied, threadId };
 			}
 
@@ -280,13 +289,13 @@ export function createMailRuntime(account: AgentpostAccount, cb: MailRuntimeCall
 			);
 		},
 
-		async reply({ threadId, body }) {
+		async reply({ threadId, body, cc }) {
 			if (!config) return { success: false, error: "agentpost is not registered yet" };
 			const thread = lookupThread(threadId);
 			if (!thread) return { success: false, error: `Thread not found: ${threadId}` };
 			const guard = guardSend(thread.to, config.email, cb.log.warn);
 			if (guard) return guard;
-			return replyToThread(threadId, body, sendContext());
+			return replyToThread(threadId, body, { ...sendContext(), fromAddress: config.email }, cc);
 		},
 
 		readInbox(limit) {

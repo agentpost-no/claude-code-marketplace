@@ -15,6 +15,12 @@ export interface Config {
 export interface ParsedEmail {
 	from: string;
 	to: string;
+	/**
+	 * Everyone else on the mail: the To and Cc addresses combined (classic reply-all puts the
+	 * other To recipients on Cc), lowercased, escaped and syntax-checked, at most 20. May
+	 * include the agent's own address; replies remove it.
+	 */
+	cc: string[];
 	subject: string;
 	date: string;
 	messageId: string;
@@ -56,6 +62,12 @@ export interface ThreadContext {
 	links?: EmailLink[];
 	timestamp: string;
 	messageId?: string;
+	/**
+	 * Cc addresses. Inbound: everyone else on the mail, the reply-all list. Outbound: the
+	 * Cc actually sent, so a later reply in the thread keeps it. Absent on records written
+	 * before cc existed.
+	 */
+	cc?: string[];
 	/** true for emails we sent, false/undefined for inbound */
 	outbound?: boolean;
 }

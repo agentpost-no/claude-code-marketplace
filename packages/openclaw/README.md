@@ -59,9 +59,17 @@ chat - and an arriving email surfaces in that same session. Replying is a tool c
 
 | Tool | For |
 | --- | --- |
-| `agentpost_send_email` | A new email: subject, body, optional HTML alternative, attachments, on-behalf-of, footer language |
-| `agentpost_reply` | A reply inside an existing thread, keeping its subject and In-Reply-To chain |
+| `agentpost_send_email` | A new email: subject, body, optional `cc` (max 10), optional HTML alternative, attachments, on-behalf-of, footer language |
+| `agentpost_reply` | A reply inside an existing thread, keeping its subject and In-Reply-To chain. Replies to all: optional `cc` replaces the thread's Cc list |
 | `agentpost_check_inbox` | Unread mail and notices, for when the gateway was down |
+
+Replies are reply-all. Inbound mail records everyone else on it, and `agentpost_reply` puts
+them on Cc (minus the agent and the person being answered, first 10 kept). The agent sees
+them as a `Cc:` line in the inbound message. Give `cc` to replace that list, or `cc: []` to
+answer the sender only; the tool result names who the reply reached. This also applies to a
+channel reply that names a thread. Every recipient, cc included, needs the owner's approval
+unless trusted, and a worker older than protocol 4 is refused ("worker does not support cc
+yet") rather than allowed to drop the Cc.
 
 The alternative - delivering whatever the agent said in that session straight back to the
 sender - meant a remark meant for you left as mail, and instructions smuggled into the
@@ -109,7 +117,7 @@ openclaw mcp add agentpost --command node \
   --arg /path/to/claude-channel-agentpost/dist/server.node.mjs
 ```
 
-That gives `register_email`, `send_email`, `reply_to_email` and `check_inbox`. Inbound
+That gives `register_email`, `send_email`, `reply_to_email` (both with `cc`) and `check_inbox`. Inbound
 mail is then pulled with `check_inbox` rather than pushed into a conversation.
 
 ## License
