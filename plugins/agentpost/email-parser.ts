@@ -54,6 +54,46 @@ function normalizeAttachmentContent(content: unknown): Uint8Array {
 	throw new Error(`Unexpected attachment content type: ${typeof content}`);
 }
 
+/** authserv-id Cloudflare Email Routing uses for its SPF/DKIM/DMARC verdicts. */
+const RECEIVER_AUTHSERV_ID = "mx.cloudflare.net";
+
+/**
+ * Cloudflare's prepended trace block, top to bottom (sampled 2026-12-09, 12 of 12 identical).
+ * Each entry is the header key plus a check that the value is Cloudflare's own.
+ */
+const isCfAuthservId = (v: string) => v.split(";", 1)[0].trim().toLowerCase() === RECEIVER_AUTHSERV_ID;
+const RECEIVER_BLOCK: [string, (value: string) => boolean][] = [
+	["received", (v) => /\bby cloudflare-email\.net\b/i.test(v)],
+	["arc-seal", (v) => /\bd=cloudflare-email\.net\b/i.test(v)],
+	["arc-message-signature", (v) => /\bd=cloudflare-email\.net\b/i.test(v)],
+	["arc-authentication-results", (v) => isCfAuthservId(v.replace(/^\s*i=\d+\s*;/, ""))],
+	["received-spf", (v) => v.includes(`(${RECEIVER_AUTHSERV_ID}:`)],
+	["authentication-results", isCfAuthservId],
+	["x-cf-spamh-score", () => true],
+];
+
+/**
+ * Pick the Authentication-Results header our receiving MX added, ignoring any the sender wrote.
+ *
+ * Any header can be forged by the sender, including `Authentication-Results: mx.cloudflare.net;
+ * dkim=pass`. What the sender cannot do is put a header *above* the ones Cloudflare
+ * prepends. So the line is accepted only when the top of the message is exactly
+ * Cloudflare's block (RECEIVER_BLOCK), in order and with nothing interleaved. Any other
+ * layout returns undefined: fail closed, never a sender line labelled as ours.
+ *
+ * Residual assumption: if Cloudflare ever prepended only its Received and nothing else, a
+ * sender could forge the remaining six headers in place. Positional checks cannot rule that
+ * out; verifying Cloudflare's ARC-Seal would. Re-sample if the layout changes (see CLAUDE.md).
+ */
+export function receiverAuthResults(headers: { key: string; value: string }[]): string | undefined {
+	if (headers.length <= RECEIVER_BLOCK.length) return undefined;
+	for (const [i, [key, isOurs]] of RECEIVER_BLOCK.entries()) {
+		const h = headers[i];
+		if (h.key !== key || !isOurs(h.value)) return undefined;
+	}
+	return headers[RECEIVER_BLOCK.findIndex(([k]) => k === "authentication-results")].value;
+}
+
 export async function parseEmail(rawMime: Uint8Array): Promise<ParsedEmail> {
 	const parser = new PostalMime();
 	const parsed = await parser.parse(rawMime);
@@ -91,6 +131,7 @@ export async function parseEmail(rawMime: Uint8Array): Promise<ParsedEmail> {
 		messageId: parsed.messageId ?? "",
 		inReplyTo: parsed.inReplyTo ?? undefined,
 		references: parsed.references ?? undefined,
+		authResults: receiverAuthResults(parsed.headers ?? []),
 		textBody,
 		htmlBody: html,
 		links,
@@ -166,6 +207,11 @@ export function formatEmailContent(email: ParsedEmail, threadContext?: ThreadCon
 		`From: ${escapeUntrusted(email.from)}`,
 		`Subject: ${escapeUntrusted(email.subject)}`,
 		`Date: ${escapeUntrusted(email.date)}`,
+		// Inside the fence: the verdicts are the receiver's, but header.d, header.from and the
+		// comments inside the value are names the sender picked.
+		email.authResults
+			? `Authentication-Results (from receiving server ${RECEIVER_AUTHSERV_ID}): ${escapeUntrusted(email.authResults).slice(0, 2000)}`
+			: "Authentication-Results: none from receiving server (SPF/DKIM/DMARC unknown)",
 		"",
 	);
 
