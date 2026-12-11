@@ -35115,7 +35115,7 @@ function toolError(message) {
 function toolOk(message) {
   return { content: [{ type: "text", text: message }] };
 }
-var mcp = new Server({ name: "agentpost", version: "0.0.9" }, {
+var mcp = new Server({ name: "agentpost", version: "0.0.10" }, {
   capabilities: {
     tools: {},
     experimental: { "claude/channel": {} }

@@ -34,7 +34,7 @@ function toolOk(message: string) {
 
 // --- MCP Server ---
 const mcp = new Server(
-	{ name: "agentpost", version: "0.0.9" },
+	{ name: "agentpost", version: "0.0.10" },
 	{
 		capabilities: {
 			tools: {},
