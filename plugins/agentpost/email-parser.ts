@@ -128,9 +128,18 @@ export function receiverAuthResults(headers: { key: string; value: string }[]): 
  * false: fail closed. Domains with `p=none` (gmail.com among them) still get evaluated -
  * DMARC passes or fails regardless of the published policy, only enforcement differs.
  * Use this, never the bare From, wherever "who sent this" grants anything.
+ *
+ * DMARC proves the DOMAIN, not the mailbox. Large providers (Gmail, Outlook) only let an
+ * account send as itself, so the local part holds there; on a domain where any user may
+ * set any From, a pass for alice@ can come from bob@.
  */
 export function isFromDmarcAligned(from: string, authResults: string | undefined): boolean {
 	if (!authResults) return false;
+	// The line also echoes sender-chosen values (smtp.mailfrom, header.d). A quoted local
+	// part like "a; dmarc=pass header.from=gmail.com"@evil.test could plant a second,
+	// matching clause. Fail closed on quotes and on anything but exactly one dmarc result.
+	if (authResults.includes('"')) return false;
+	if ((authResults.match(/\bdmarc=/gi) ?? []).length !== 1) return false;
 	const at = from.lastIndexOf("@");
 	if (at < 0) return false;
 	const domain = from

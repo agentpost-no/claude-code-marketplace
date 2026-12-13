@@ -119,7 +119,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
 					file_paths: {
 						type: "array",
 						description:
-							"Local file paths to attach. Allowed: cwd, temp dir, received attachments, ~/Downloads, ~/Desktop, ~/Documents, AGENTPOST_ATTACH_DIRS. Hidden files/dirs refused.",
+							"Local file paths to attach. Allowed: project dir, cwd, temp dir, received attachments, ~/Downloads, ~/Desktop, ~/Documents, AGENTPOST_ATTACH_DIRS. Hidden files/dirs refused.",
 						items: { type: "string" },
 					},
 				},

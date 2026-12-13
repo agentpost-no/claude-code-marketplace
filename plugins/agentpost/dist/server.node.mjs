@@ -34299,6 +34299,10 @@ function receiverAuthResults(headers) {
 function isFromDmarcAligned(from, authResults) {
   if (!authResults)
     return false;
+  if (authResults.includes('"'))
+    return false;
+  if ((authResults.match(/\bdmarc=/gi) ?? []).length !== 1)
+    return false;
   const at = from.lastIndexOf("@");
   if (at < 0)
     return false;
@@ -34672,20 +34676,25 @@ var MIME_BY_EXTENSION = {
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 };
 var MAX_ATTACHED_FILES = 10;
-function attachRoots() {
-  const home = process.env.HOME ? resolve(process.env.HOME) : null;
-  const roots = [tmpdir(), attachmentsDir()];
-  const cwd = resolve(process.cwd());
-  if (cwd !== sep && cwd !== home)
-    roots.push(cwd);
+async function attachRoots(home) {
+  const implicit = [tmpdir(), process.cwd()];
+  if (process.env.CLAUDE_PROJECT_DIR?.trim())
+    implicit.push(process.env.CLAUDE_PROJECT_DIR.trim());
   if (home)
-    roots.push(join4(home, "Downloads"), join4(home, "Desktop"), join4(home, "Documents"));
-  for (const dir of (process.env.AGENTPOST_ATTACH_DIRS ?? "").split(delimiter)) {
-    const d = dir.trim();
-    if (d && resolve(d) !== sep && resolve(d) !== home)
-      roots.push(resolve(d));
+    implicit.push(join4(home, "Downloads"), join4(home, "Desktop"), join4(home, "Documents"));
+  const explicit = [attachmentsDir(), ...(process.env.AGENTPOST_ATTACH_DIRS ?? "").split(delimiter)];
+  const all = [
+    ...implicit.map((dir) => ({ dir, explicit: false })),
+    ...explicit.filter((d) => d.trim()).map((dir) => ({ dir: dir.trim(), explicit: true }))
+  ];
+  const out = [];
+  for (const r of all) {
+    const dir = await realOrSelf(resolve(r.dir));
+    if (dir === sep || home && isWithin(home, dir))
+      continue;
+    out.push({ dir, explicit: r.explicit });
   }
-  return roots;
+  return out;
 }
 var PROTECTED_FILES = /^(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|p12|pfx|keystore))$/i;
 async function realOrSelf(p) {
@@ -34695,28 +34704,34 @@ async function realOrSelf(p) {
     return p;
   }
 }
-function containingRoot(resolved, roots) {
-  for (const root of roots) {
-    if (resolved === root || resolved.startsWith(root.endsWith(sep) ? root : root + sep))
-      return root;
-  }
-  return null;
+function isWithin(inner, outer) {
+  return inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep);
+}
+function hasHiddenSegmentBelow(path, base) {
+  return path.slice(base.length).split(sep).some((seg) => seg.startsWith("."));
 }
 async function attachmentsFromPaths(paths) {
   if (paths.length > MAX_ATTACHED_FILES) {
     throw new Error(`Too many attachments: ${paths.length}, limit is ${MAX_ATTACHED_FILES}`);
   }
+  const home = process.env.HOME ? await realOrSelf(resolve(process.env.HOME)) : null;
   const protectedRoot = await realOrSelf(resolve(storageHome()));
   const inboundDir = await realOrSelf(resolve(attachmentsDir()));
-  const roots = await Promise.all(attachRoots().map((r) => realOrSelf(resolve(r))));
+  const roots = await attachRoots(home);
   const out = [];
   for (const filePath of paths) {
     const resolved = await realOrSelf(resolve(filePath));
-    const root = containingRoot(resolved, roots);
-    const relative = root ? resolved.slice(root.length).split(sep).filter(Boolean) : [];
-    const inStorage = resolved === protectedRoot || resolved.startsWith(protectedRoot + sep);
-    const inInbound = resolved.startsWith(inboundDir + sep);
-    if (!root || inStorage && !inInbound || relative.some((seg) => seg.startsWith(".")) || PROTECTED_FILES.test(basename(resolved))) {
+    const allowed = roots.some((r) => {
+      if (resolved === r.dir || !isWithin(resolved, r.dir))
+        return false;
+      if (hasHiddenSegmentBelow(resolved, r.dir))
+        return false;
+      if (!r.explicit && home && isWithin(resolved, home) && hasHiddenSegmentBelow(resolved, home))
+        return false;
+      return true;
+    });
+    const inStorage = isWithin(resolved, protectedRoot) && !isWithin(resolved, inboundDir);
+    if (!allowed || inStorage || PROTECTED_FILES.test(basename(resolved))) {
       throw new Error(`Cannot attach ${basename(filePath)}`);
     }
     let buf;
@@ -35241,7 +35256,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
           },
           file_paths: {
             type: "array",
-            description: "Local file paths to attach. Allowed: cwd, temp dir, received attachments, ~/Downloads, ~/Desktop, ~/Documents, AGENTPOST_ATTACH_DIRS. Hidden files/dirs refused.",
+            description: "Local file paths to attach. Allowed: project dir, cwd, temp dir, received attachments, ~/Downloads, ~/Desktop, ~/Documents, AGENTPOST_ATTACH_DIRS. Hidden files/dirs refused.",
             items: { type: "string" }
           }
         },

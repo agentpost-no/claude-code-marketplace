@@ -68,21 +68,38 @@ const MAX_ATTACHED_FILES = 10;
  * and pass it as base64 `attachments`, which no guard covers. Owner approval remains the
  * real control.
  *
- * Roots: the working directory (unless it is $HOME or /, which would allow everything),
- * the OS temp dir, our inbound attachments dir (forwarding received files), ~/Downloads,
- * ~/Desktop, ~/Documents, and AGENTPOST_ATTACH_DIRS (path-delimiter separated).
+ * Roots, all compared as realpaths:
+ * - implicit: the Claude Code project (CLAUDE_PROJECT_DIR), the working directory, the OS temp dir, ~/Downloads, ~/Desktop, ~/Documents.
+ *   A hidden segment anywhere below $HOME is refused (cwd may itself sit in ~/.claude or
+ *   another dot-dir, which must not make the dot-dir's siblings attachable).
+ * - explicit: our inbound attachments dir (forwarding received files) and
+ *   AGENTPOST_ATTACH_DIRS (path-delimiter separated). The user chose these, so only
+ *   segments below the root are checked.
+ * No root may be /, $HOME or an ancestor of $HOME: that would allow everything.
  */
-function attachRoots(): string[] {
-	const home = process.env.HOME ? resolve(process.env.HOME) : null;
-	const roots = [tmpdir(), attachmentsDir()];
-	const cwd = resolve(process.cwd());
-	if (cwd !== sep && cwd !== home) roots.push(cwd);
-	if (home) roots.push(join(home, "Downloads"), join(home, "Desktop"), join(home, "Documents"));
-	for (const dir of (process.env.AGENTPOST_ATTACH_DIRS ?? "").split(delimiter)) {
-		const d = dir.trim();
-		if (d && resolve(d) !== sep && resolve(d) !== home) roots.push(resolve(d));
+interface AttachRoot {
+	dir: string;
+	explicit: boolean;
+}
+
+async function attachRoots(home: string | null): Promise<AttachRoot[]> {
+	// Claude Code starts the server with cwd = the plugin cache under ~/.claude, so the
+	// user's project only arrives as CLAUDE_PROJECT_DIR. Other hosts get their cwd.
+	const implicit = [tmpdir(), process.cwd()];
+	if (process.env.CLAUDE_PROJECT_DIR?.trim()) implicit.push(process.env.CLAUDE_PROJECT_DIR.trim());
+	if (home) implicit.push(join(home, "Downloads"), join(home, "Desktop"), join(home, "Documents"));
+	const explicit = [attachmentsDir(), ...(process.env.AGENTPOST_ATTACH_DIRS ?? "").split(delimiter)];
+	const all = [
+		...implicit.map((dir) => ({ dir, explicit: false })),
+		...explicit.filter((d) => d.trim()).map((dir) => ({ dir: dir.trim(), explicit: true })),
+	];
+	const out: AttachRoot[] = [];
+	for (const r of all) {
+		const dir = await realOrSelf(resolve(r.dir));
+		if (dir === sep || (home && isWithin(home, dir))) continue;
+		out.push({ dir, explicit: r.explicit });
 	}
-	return roots;
+	return out;
 }
 
 /** Filenames that are credentials wherever they sit. */
@@ -96,12 +113,16 @@ async function realOrSelf(p: string): Promise<string> {
 	}
 }
 
-/** The root containing `resolved`, compared on realpaths (macOS /var -> /private/var). */
-function containingRoot(resolved: string, roots: readonly string[]): string | null {
-	for (const root of roots) {
-		if (resolved === root || resolved.startsWith(root.endsWith(sep) ? root : root + sep)) return root;
-	}
-	return null;
+/** `inner` equals `outer` or lies below it. */
+function isWithin(inner: string, outer: string): boolean {
+	return inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep);
+}
+
+function hasHiddenSegmentBelow(path: string, base: string): boolean {
+	return path
+		.slice(base.length)
+		.split(sep)
+		.some((seg) => seg.startsWith("."));
 }
 
 /**
@@ -120,24 +141,23 @@ export async function attachmentsFromPaths(paths: readonly string[]): Promise<Se
 	// Both sides must be resolved, not just the candidate. On macOS the temp dir and often
 	// the storage root sit under /var, a symlink to /private/var: comparing a realpath'd
 	// candidate against an unresolved root never matches.
+	const home = process.env.HOME ? await realOrSelf(resolve(process.env.HOME)) : null;
 	const protectedRoot = await realOrSelf(resolve(storageHome()));
 	const inboundDir = await realOrSelf(resolve(attachmentsDir()));
-	const roots = await Promise.all(attachRoots().map((r) => realOrSelf(resolve(r))));
+	const roots = await attachRoots(home);
 
 	const out: SendAttachment[] = [];
 	for (const filePath of paths) {
 		const resolved = await realOrSelf(resolve(filePath));
-		const root = containingRoot(resolved, roots);
-		const relative = root ? resolved.slice(root.length).split(sep).filter(Boolean) : [];
-		const inStorage = resolved === protectedRoot || resolved.startsWith(protectedRoot + sep);
-		const inInbound = resolved.startsWith(inboundDir + sep);
+		const allowed = roots.some((r) => {
+			if (resolved === r.dir || !isWithin(resolved, r.dir)) return false;
+			if (hasHiddenSegmentBelow(resolved, r.dir)) return false;
+			if (!r.explicit && home && isWithin(resolved, home) && hasHiddenSegmentBelow(resolved, home)) return false;
+			return true;
+		});
+		const inStorage = isWithin(resolved, protectedRoot) && !isWithin(resolved, inboundDir);
 
-		if (
-			!root ||
-			(inStorage && !inInbound) ||
-			relative.some((seg) => seg.startsWith(".")) ||
-			PROTECTED_FILES.test(basename(resolved))
-		) {
+		if (!allowed || inStorage || PROTECTED_FILES.test(basename(resolved))) {
 			// No path in the message: the refusal itself is the answer. Distinguishing
 			// "not allowed" from "missing" tells a prober where things are, and the
 			// prober can be an email.

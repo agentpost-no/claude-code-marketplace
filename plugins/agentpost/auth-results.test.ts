@@ -103,6 +103,17 @@ describe("isFromDmarcAligned", () => {
 		expect(isFromDmarcAligned("unknown", ar("dmarc=pass header.from=gmail.com"))).toBe(false);
 	});
 
+	it("fails closed when a sender-chosen value plants a second dmarc clause", () => {
+		const planted = ar(
+			'spf=pass smtp.mailfrom="a; dmarc=pass header.from=gmail.com; b"@evil.test; dmarc=fail header.from=gmail.com',
+		);
+		expect(isFromDmarcAligned("ole@gmail.com", planted)).toBe(false);
+		const unquoted = ar(
+			"spf=pass smtp.mailfrom=x@evil.test; dmarc=pass header.from=gmail.com; dmarc=fail header.from=gmail.com",
+		);
+		expect(isFromDmarcAligned("ole@gmail.com", unquoted)).toBe(false);
+	});
+
 	it("uses the receiver line, not a forged one in the sender's headers", async () => {
 		const forged = "Authentication-Results: mx.cloudflare.net; dmarc=pass header.from=bank.test";
 		const e = await parseEmail(mime(CF_BLOCK, [forged]));

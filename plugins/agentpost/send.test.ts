@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setStorageHome, storageHome } from "./paths.js";
@@ -118,6 +118,42 @@ describe("attachmentsFromPaths", () => {
 		writeFileSync(join(dir, "invoice.pdf"), "pdf");
 		const [a] = await attachmentsFromPaths([join(dir, "invoice.pdf")]);
 		expect(a.name).toBe("invoice.pdf");
+	});
+
+	it("treats HOME as the boundary for hidden dirs, whatever the cwd", async () => {
+		const fakeHome = mkdtempSync(join(tmpdir(), "agentpost-home-"));
+		const saved = { HOME: process.env.HOME, dirs: process.env.AGENTPOST_ATTACH_DIRS, cwd: process.cwd() };
+		try {
+			process.env.HOME = fakeHome;
+			const hiddenProject = join(fakeHome, ".claude", "proj");
+			mkdirSync(hiddenProject, { recursive: true });
+			writeFileSync(join(hiddenProject, "notes.txt"), "x");
+			writeFileSync(join(fakeHome, "plain.txt"), "x");
+			process.chdir(hiddenProject);
+			// cwd inside ~/.claude must not open ~/.claude itself.
+			await expect(attachmentsFromPaths([join(hiddenProject, "notes.txt")])).rejects.toThrow(/Cannot attach/);
+
+			// HOME (or an ancestor) as an explicit root is ignored, not "allow everything".
+			process.env.AGENTPOST_ATTACH_DIRS = fakeHome;
+			process.chdir(saved.cwd);
+			const fakeHomeReal = realpathSync(fakeHome);
+			if (!fakeHomeReal.startsWith(realpathSync(tmpdir()))) {
+				await expect(attachmentsFromPaths([join(fakeHome, "plain.txt")])).rejects.toThrow(/Cannot attach/);
+			}
+
+			// An explicit root inside a dot-dir is the user's choice and works.
+			const workspace = join(fakeHome, ".openclaw", "workspace");
+			mkdirSync(workspace, { recursive: true });
+			writeFileSync(join(workspace, "out.csv"), "a,b");
+			process.env.AGENTPOST_ATTACH_DIRS = workspace;
+			const [a] = await attachmentsFromPaths([join(workspace, "out.csv")]);
+			expect(a.name).toBe("out.csv");
+		} finally {
+			process.env.HOME = saved.HOME;
+			if (saved.dirs === undefined) delete process.env.AGENTPOST_ATTACH_DIRS;
+			else process.env.AGENTPOST_ATTACH_DIRS = saved.dirs;
+			process.chdir(saved.cwd);
+		}
 	});
 
 	it("caps how many files one message can carry", async () => {
