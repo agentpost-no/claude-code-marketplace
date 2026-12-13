@@ -25,6 +25,8 @@ writeFileSync(join(home, "config.json"), '{"email":"a@b.no"}');
 
 const outside = mkdtempSync(join(tmpdir(), "agentpost-ok-"));
 writeFileSync(join(outside, "report.pdf"), "a normal attachment");
+// Explicit root: on Linux the shared /tmp is deliberately not an implicit one.
+process.env.AGENTPOST_ATTACH_DIRS = outside;
 
 describe("attachmentsFromPaths", () => {
 	it("refuses the private key", async () => {
@@ -100,6 +102,18 @@ describe("attachmentsFromPaths", () => {
 			writeFileSync(join(outside, name), "fine");
 			const [a] = await attachmentsFromPaths([join(outside, name)]);
 			expect(a.name).toBe(name);
+		}
+	});
+
+	it("does not treat a shared /tmp as an implicit root", async () => {
+		const saved = process.env.AGENTPOST_ATTACH_DIRS;
+		try {
+			delete process.env.AGENTPOST_ATTACH_DIRS;
+			if (["/tmp", "/private/tmp"].includes(realpathSync(tmpdir()))) {
+				await expect(attachmentsFromPaths([join(outside, "report.pdf")])).rejects.toThrow(/Cannot attach/);
+			}
+		} finally {
+			process.env.AGENTPOST_ATTACH_DIRS = saved;
 		}
 	});
 
