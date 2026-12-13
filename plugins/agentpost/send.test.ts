@@ -91,6 +91,35 @@ describe("attachmentsFromPaths", () => {
 		}
 	});
 
+	it("refuses files outside every allowed root", async () => {
+		// An allowlist: a system file nobody listed is still out of reach.
+		await expect(attachmentsFromPaths(["/etc/hosts"])).rejects.toThrow(/Cannot attach/);
+	});
+
+	it("refuses hidden directories and dotfiles the old denylist missed", async () => {
+		const cases = [
+			[".netrc"],
+			[".git-credentials"],
+			[".claude", ".credentials.json"],
+			[".config", "gh", "hosts.yml"],
+			[".zsh_history"],
+		];
+		for (const parts of cases) {
+			const file = join(outside, ...parts);
+			mkdirSync(join(file, ".."), { recursive: true });
+			writeFileSync(file, "secret");
+			await expect(attachmentsFromPaths([file])).rejects.toThrow(/Cannot attach/);
+		}
+	});
+
+	it("still forwards a received attachment from the inbound dir", async () => {
+		const dir = join(home, "attachments", "2026-12-13");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "invoice.pdf"), "pdf");
+		const [a] = await attachmentsFromPaths([join(dir, "invoice.pdf")]);
+		expect(a.name).toBe("invoice.pdf");
+	});
+
 	it("caps how many files one message can carry", async () => {
 		const many = Array.from({ length: 11 }, () => join(outside, "report.pdf"));
 		await expect(attachmentsFromPaths(many)).rejects.toThrow(/Too many attachments/);

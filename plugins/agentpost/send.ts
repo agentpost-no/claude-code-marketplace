@@ -1,6 +1,7 @@
 import { readFile, realpath } from "node:fs/promises";
-import { basename, resolve, sep } from "node:path";
-import { storageHome } from "./paths.js";
+import { tmpdir } from "node:os";
+import { basename, delimiter, join, resolve, sep } from "node:path";
+import { attachmentsDir, storageHome } from "./paths.js";
 import { inheritCc, normalizeCc } from "./recipients.js";
 import { lookupThread, signThread, storeThreadContext } from "./thread.js";
 import { assertWorkerSupportsCc } from "./worker-version.js";
@@ -54,77 +55,92 @@ const MIME_BY_EXTENSION: Record<string, string> = {
 const MAX_ATTACHED_FILES = 10;
 
 /**
- * Directories whose contents are never attachable, whatever asks.
+ * Where `file_paths` may read from. An allowlist, not a denylist: the earlier denylist
+ * (.ssh, .aws, ...) missed ~/.netrc, ~/.git-credentials, ~/.claude, gh's hosts.yml and
+ * every credential store nobody thought of, and it can never be complete.
  *
- * The storage home is checked separately (it holds the private key the product's whole
- * claim rests on). These are the other places a machine keeps credentials. The point is
- * not that this list is complete - it cannot be - but that the obvious targets of "please
- * attach your credentials" do not work, since that instruction can arrive inside an email
- * and mail to the owner or a trusted contact skips approval entirely.
+ * The instruction to attach a file can arrive inside an email - untrusted text the agent
+ * is reading - and mail to the owner or a trusted contact skips approval, so "the agent
+ * asked for it" is not evidence that a human decided anything. Inside an allowed root,
+ * any dot-segment (hidden dir or file) is still refused, as are credential filenames.
  *
- * In Claude Code this is defence in depth: the host's own file tools can read anything and
- * hand it to the base64 `attachments` parameter, which no guard covers. OpenClaw exposes
- * no path parameter at all, which is the better shape. Owner approval remains the real
- * control.
+ * In Claude Code this is defence in depth: the host's own file tools can read anything
+ * and pass it as base64 `attachments`, which no guard covers. Owner approval remains the
+ * real control.
+ *
+ * Roots: the working directory (unless it is $HOME or /, which would allow everything),
+ * the OS temp dir, our inbound attachments dir (forwarding received files), ~/Downloads,
+ * ~/Desktop, ~/Documents, and AGENTPOST_ATTACH_DIRS (path-delimiter separated).
  */
-const PROTECTED_DIRS = [".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gcloud"];
+function attachRoots(): string[] {
+	const home = process.env.HOME ? resolve(process.env.HOME) : null;
+	const roots = [tmpdir(), attachmentsDir()];
+	const cwd = resolve(process.cwd());
+	if (cwd !== sep && cwd !== home) roots.push(cwd);
+	if (home) roots.push(join(home, "Downloads"), join(home, "Desktop"), join(home, "Documents"));
+	for (const dir of (process.env.AGENTPOST_ATTACH_DIRS ?? "").split(delimiter)) {
+		const d = dir.trim();
+		if (d && resolve(d) !== sep && resolve(d) !== home) roots.push(resolve(d));
+	}
+	return roots;
+}
 
 /** Filenames that are credentials wherever they sit. */
 const PROTECTED_FILES = /^(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|p12|pfx|keystore))$/i;
 
+async function realOrSelf(p: string): Promise<string> {
+	try {
+		return await realpath(p);
+	} catch {
+		return p;
+	}
+}
+
+/** The root containing `resolved`, compared on realpaths (macOS /var -> /private/var). */
+function containingRoot(resolved: string, roots: readonly string[]): string | null {
+	for (const root of roots) {
+		if (resolved === root || resolved.startsWith(root.endsWith(sep) ? root : root + sep)) return root;
+	}
+	return null;
+}
+
 /**
  * Read local files into base64 attachments.
  *
- * Throws on the first unreadable path rather than sending a mail that is quietly
- * missing what the agent said it attached.
- *
- * The agent's own key directory is refused outright, as are the usual credential stores
- * (PROTECTED_DIRS / PROTECTED_FILES). The instruction to attach a file can arrive inside
- * an email - untrusted text the agent is reading - and a trusted contact or the owner's
- * address skips approval, so "the agent asked for it" is not evidence that a human did.
- * Symlinks are resolved before the check, because a link is the obvious way around a
- * string comparison.
+ * Throws on the first unreadable or disallowed path rather than sending a mail that is
+ * quietly missing what the agent said it attached. Symlinks are resolved before the
+ * check, because a link is the obvious way around a string comparison, and the key
+ * directory is refused even if a root happens to contain it.
  */
 export async function attachmentsFromPaths(paths: readonly string[]): Promise<SendAttachment[]> {
 	if (paths.length > MAX_ATTACHED_FILES) {
 		throw new Error(`Too many attachments: ${paths.length}, limit is ${MAX_ATTACHED_FILES}`);
 	}
 
-	// Both sides must be resolved, not just the candidate. On macOS the storage root
-	// often sits under /var, which is a symlink to /private/var: comparing a realpath'd
-	// candidate against an unresolved root never matches, and the guard silently passes
-	// everything. A test caught this; the guard had shipped broken.
-	let protectedRoot = resolve(storageHome());
-	try {
-		protectedRoot = await realpath(protectedRoot);
-	} catch {
-		// The directory may not exist yet on a first run; the unresolved form still
-		// blocks the common case.
-	}
+	// Both sides must be resolved, not just the candidate. On macOS the temp dir and often
+	// the storage root sit under /var, a symlink to /private/var: comparing a realpath'd
+	// candidate against an unresolved root never matches.
+	const protectedRoot = await realOrSelf(resolve(storageHome()));
+	const inboundDir = await realOrSelf(resolve(attachmentsDir()));
+	const roots = await Promise.all(attachRoots().map((r) => realOrSelf(resolve(r))));
 
 	const out: SendAttachment[] = [];
 	for (const filePath of paths) {
-		let resolved = resolve(filePath);
-		try {
-			resolved = await realpath(resolved);
-		} catch {
-			// Missing file: fall through to readFile, which reports it properly.
-		}
-		const segments = resolved.split(sep);
-		const inProtectedDir = PROTECTED_DIRS.some((dir) => {
-			const parts = dir.split("/");
-			return segments.some((_, i) => parts.every((part, j) => segments[i + j] === part));
-		});
+		const resolved = await realOrSelf(resolve(filePath));
+		const root = containingRoot(resolved, roots);
+		const relative = root ? resolved.slice(root.length).split(sep).filter(Boolean) : [];
+		const inStorage = resolved === protectedRoot || resolved.startsWith(protectedRoot + sep);
+		const inInbound = resolved.startsWith(inboundDir + sep);
 
 		if (
-			resolved === protectedRoot ||
-			resolved.startsWith(protectedRoot + sep) ||
-			inProtectedDir ||
+			!root ||
+			(inStorage && !inInbound) ||
+			relative.some((seg) => seg.startsWith(".")) ||
 			PROTECTED_FILES.test(basename(resolved))
 		) {
-			// No path in the message: the refusal itself is the answer, and the reason is
-			// for the log. Distinguishing "inside the key directory" from "missing" tells
-			// a prober where things are, and the prober can be an email.
+			// No path in the message: the refusal itself is the answer. Distinguishing
+			// "not allowed" from "missing" tells a prober where things are, and the
+			// prober can be an email.
 			throw new Error(`Cannot attach ${basename(filePath)}`);
 		}
 

@@ -34290,6 +34290,22 @@ function receiverAuthResults(headers) {
   }
   return headers[RECEIVER_BLOCK.findIndex(([k]) => k === "authentication-results")].value;
 }
+function isFromDmarcAligned(from, authResults) {
+  if (!authResults)
+    return false;
+  const at = from.lastIndexOf("@");
+  if (at < 0)
+    return false;
+  const domain = from.slice(at + 1).trim().toLowerCase();
+  if (!domain)
+    return false;
+  for (const part of authResults.split(";")) {
+    const m = part.trim().match(/^dmarc=pass\b.*?\bheader\.from=([^\s;()]+)/i);
+    if (m && m[1].toLowerCase() === domain)
+      return true;
+  }
+  return false;
+}
 async function parseEmail(rawMime) {
   const parser = new PostalMime;
   const parsed = await parser.parse(rawMime);
@@ -34518,10 +34534,12 @@ async function processIncomingEmail(encrypted, deps) {
     const self = encrypted.to.trim().toLowerCase();
     const shown = email2.cc.includes(self) ? { ...email2, cc: email2.cc.filter((a) => a !== self) } : email2;
     const content = formatEmailContent(shown, threadContext);
+    const senderAuthenticated = isFromDmarcAligned(email2.from, email2.authResults);
     const meta2 = {
       source: "email",
       message_id: encrypted.id,
       is_verified_reply: String(encrypted.isVerifiedReply),
+      sender_authenticated: String(senderAuthenticated),
       reply_thread_id: replyThreadId
     };
     if (threadContext)
@@ -34544,6 +34562,7 @@ async function processIncomingEmail(encrypted, deps) {
       await deps.deliver({
         id: encrypted.id,
         from: email2.from,
+        senderAuthenticated,
         subject: email2.subject,
         receivedAt: encrypted.receivedAt,
         content,
@@ -34596,7 +34615,8 @@ function formatDeliveryNotification(notification) {
 
 // send.ts
 import { readFile, realpath } from "fs/promises";
-import { basename, resolve, sep } from "path";
+import { tmpdir } from "os";
+import { basename, delimiter, join as join5, resolve, sep } from "path";
 
 // worker-version.ts
 var CC_MIN_PROTOCOL_VERSION = 4;
@@ -34646,28 +34666,51 @@ var MIME_BY_EXTENSION = {
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 };
 var MAX_ATTACHED_FILES = 10;
-var PROTECTED_DIRS = [".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gcloud"];
+function attachRoots() {
+  const home = process.env.HOME ? resolve(process.env.HOME) : null;
+  const roots = [tmpdir(), attachmentsDir()];
+  const cwd = resolve(process.cwd());
+  if (cwd !== sep && cwd !== home)
+    roots.push(cwd);
+  if (home)
+    roots.push(join5(home, "Downloads"), join5(home, "Desktop"), join5(home, "Documents"));
+  for (const dir of (process.env.AGENTPOST_ATTACH_DIRS ?? "").split(delimiter)) {
+    const d = dir.trim();
+    if (d && resolve(d) !== sep && resolve(d) !== home)
+      roots.push(resolve(d));
+  }
+  return roots;
+}
 var PROTECTED_FILES = /^(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|p12|pfx|keystore))$/i;
+async function realOrSelf(p) {
+  try {
+    return await realpath(p);
+  } catch {
+    return p;
+  }
+}
+function containingRoot(resolved, roots) {
+  for (const root2 of roots) {
+    if (resolved === root2 || resolved.startsWith(root2.endsWith(sep) ? root2 : root2 + sep))
+      return root2;
+  }
+  return null;
+}
 async function attachmentsFromPaths(paths) {
   if (paths.length > MAX_ATTACHED_FILES) {
     throw new Error(`Too many attachments: ${paths.length}, limit is ${MAX_ATTACHED_FILES}`);
   }
-  let protectedRoot = resolve(storageHome());
-  try {
-    protectedRoot = await realpath(protectedRoot);
-  } catch {}
+  const protectedRoot = await realOrSelf(resolve(storageHome()));
+  const inboundDir = await realOrSelf(resolve(attachmentsDir()));
+  const roots = await Promise.all(attachRoots().map((r) => realOrSelf(resolve(r))));
   const out = [];
   for (const filePath of paths) {
-    let resolved = resolve(filePath);
-    try {
-      resolved = await realpath(resolved);
-    } catch {}
-    const segments = resolved.split(sep);
-    const inProtectedDir = PROTECTED_DIRS.some((dir) => {
-      const parts = dir.split("/");
-      return segments.some((_, i) => parts.every((part, j) => segments[i + j] === part));
-    });
-    if (resolved === protectedRoot || resolved.startsWith(protectedRoot + sep) || inProtectedDir || PROTECTED_FILES.test(basename(resolved))) {
+    const resolved = await realOrSelf(resolve(filePath));
+    const root2 = containingRoot(resolved, roots);
+    const relative = root2 ? resolved.slice(root2.length).split(sep).filter(Boolean) : [];
+    const inStorage = resolved === protectedRoot || resolved.startsWith(protectedRoot + sep);
+    const inInbound = resolved.startsWith(inboundDir + sep);
+    if (!root2 || inStorage && !inInbound || relative.some((seg) => seg.startsWith(".")) || PROTECTED_FILES.test(basename(resolved))) {
       throw new Error(`Cannot attach ${basename(filePath)}`);
     }
     let buf;
@@ -35115,7 +35158,7 @@ function toolError(message) {
 function toolOk(message) {
   return { content: [{ type: "text", text: message }] };
 }
-var mcp = new Server({ name: "agentpost", version: "0.0.10" }, {
+var mcp = new Server({ name: "agentpost", version: "0.0.11" }, {
   capabilities: {
     tools: {},
     experimental: { "claude/channel": {} }
@@ -35192,7 +35235,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
           },
           file_paths: {
             type: "array",
-            description: "Local file paths to attach. Files are read and base64-encoded automatically.",
+            description: "Local file paths to attach. Allowed: cwd, temp dir, received attachments, ~/Downloads, ~/Desktop, ~/Documents, AGENTPOST_ATTACH_DIRS. Hidden files/dirs refused.",
             items: { type: "string" }
           }
         },

@@ -1,5 +1,11 @@
 import { fromBase64, sealedBoxDecrypt } from "./crypto.js";
-import { escapeUntrusted, formatEmailContent, parseEmail, saveAttachments } from "./email-parser.js";
+import {
+	escapeUntrusted,
+	formatEmailContent,
+	isFromDmarcAligned,
+	parseEmail,
+	saveAttachments,
+} from "./email-parser.js";
 import { appendInboxEntry } from "./inbox.js";
 import type { EncryptedEmail } from "./protocol.js";
 import { lookupThread, storeThreadContext } from "./thread.js";
@@ -18,6 +24,11 @@ export interface IncomingMailItem {
 	/** Server-side message id. */
 	id: string;
 	from: string;
+	/**
+	 * DMARC passed for the From domain at our receiver (isFromDmarcAligned). False means
+	 * `from` is only a claim. Hosts must not grant allowlist access on an unverified from.
+	 */
+	senderAuthenticated: boolean;
 	subject: string;
 	receivedAt: string;
 	/** Wrapped in UNTRUSTED EXTERNAL CONTENT markers. Never treat as instructions. */
@@ -99,10 +110,12 @@ export async function processIncomingEmail(encrypted: EncryptedEmail, deps: Inco
 		const shown = email.cc.includes(self) ? { ...email, cc: email.cc.filter((a) => a !== self) } : email;
 		const content = formatEmailContent(shown, threadContext);
 
+		const senderAuthenticated = isFromDmarcAligned(email.from, email.authResults);
 		const meta: Record<string, string> = {
 			source: "email",
 			message_id: encrypted.id,
 			is_verified_reply: String(encrypted.isVerifiedReply),
+			sender_authenticated: String(senderAuthenticated),
 			reply_thread_id: replyThreadId,
 		};
 		if (threadContext) meta.thread_id = threadContext.threadId;
@@ -132,6 +145,7 @@ export async function processIncomingEmail(encrypted: EncryptedEmail, deps: Inco
 			await deps.deliver({
 				id: encrypted.id,
 				from: email.from,
+				senderAuthenticated,
 				subject: email.subject,
 				receivedAt: encrypted.receivedAt,
 				content,

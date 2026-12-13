@@ -61,7 +61,7 @@ authenticate against a worker that does not yet send the tag.
 
 - REST POST to `/api/agents/:name/send` with Bearer token
 - JSON for text-only, multipart FormData for file attachments
-- `file_paths` parameter: reads local files, auto-detects MIME type
+- `file_paths` parameter: reads local files, auto-detects MIME type. Allowlist of roots (`attachRoots` in send.ts: cwd unless $HOME or /, tmpdir, inbound attachments, ~/Downloads|Desktop|Documents, `AGENTPOST_ATTACH_DIRS`); dot-segments under a root, credential filenames and the storage home (except attachments/) refused.
 - `attachments` parameter: base64 blobs for programmatic content
 - `cc` parameter (send_email, reply_to_email): max 10 after dedupe. Bad syntax or CR/LF/`<>",;`/whitespace
   = error. Own address, `to` and duplicates dropped silently. Mirrors worker `normalizeCc`.
@@ -90,6 +90,8 @@ Call `setStorageHome()` before touching keys. Never re-implement decrypt, thread
 ack ordering - that logic is security-critical and lives in mail.ts only.
 
 ## Authentication-Results
+
+`isFromDmarcAligned(from, authResults)` (email-parser.ts): true only for `dmarc=pass header.from=<From domain>` in the trusted receiver line. `IncomingMailItem.senderAuthenticated` / meta `sender_authenticated`. OpenClaw gateway prefixes unverified senders `unverified:` so they never match `allowFrom`. Anything granting trust by sender must use this, never bare From.
 
 Cloudflare Email Routing stamps `Authentication-Results: mx.cloudflare.net; dkim=..; dmarc=..; spf=..`
 in raw MIME (sampled 2026-12-09). Its prepended block: Received (by cloudflare-email.net), ARC-Seal,

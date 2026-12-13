@@ -34,7 +34,7 @@ function toolOk(message: string) {
 
 // --- MCP Server ---
 const mcp = new Server(
-	{ name: "agentpost", version: "0.0.10" },
+	{ name: "agentpost", version: "0.0.11" },
 	{
 		capabilities: {
 			tools: {},
@@ -118,7 +118,8 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
 					},
 					file_paths: {
 						type: "array",
-						description: "Local file paths to attach. Files are read and base64-encoded automatically.",
+						description:
+							"Local file paths to attach. Allowed: cwd, temp dir, received attachments, ~/Downloads, ~/Desktop, ~/Documents, AGENTPOST_ATTACH_DIRS. Hidden files/dirs refused.",
 						items: { type: "string" },
 					},
 				},

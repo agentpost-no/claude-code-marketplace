@@ -84,15 +84,19 @@ export async function startAccount(ctx: GatewayContext): Promise<void> {
 
 		async onMail(item) {
 			if (!pluginApi) throw new Error("agentpost plugin api unavailable");
+			// allowFrom is matched against the sender identity, and From is sender-chosen.
+			// Only a DMARC-aligned From may stand as the identity; anything else is tagged so
+			// it can never equal an allowFrom entry, whichever field the SDK compares.
+			const sender = item.senderAuthenticated ? item.from : `unverified:${item.from}`;
 			await dispatchInboundDirectDmWithRuntime({
 				cfg,
 				runtime: pluginApi.runtime,
 				channel: CHANNEL_ID,
 				channelLabel: CHANNEL_LABEL,
 				accountId,
-				peer: { kind: "direct", id: item.from },
-				senderId: item.from,
-				senderAddress: item.from,
+				peer: { kind: "direct", id: sender },
+				senderId: sender,
+				senderAddress: sender,
 				recipientAddress: accountAddress(account) ?? runtime.address() ?? "",
 				conversationLabel: item.subject,
 				// Already wrapped in UNTRUSTED EXTERNAL CONTENT markers by the core.

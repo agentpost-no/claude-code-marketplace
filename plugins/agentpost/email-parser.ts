@@ -119,6 +119,32 @@ export function receiverAuthResults(headers: { key: string; value: string }[]): 
 	return headers[RECEIVER_BLOCK.findIndex(([k]) => k === "authentication-results")].value;
 }
 
+/**
+ * True when our receiver's Authentication-Results says DMARC passed for the From domain.
+ *
+ * The From header is sender-chosen. DMARC pass with `header.from` equal to that domain is
+ * the receiver's statement that SPF or DKIM aligned with it, i.e. the domain really sent
+ * it. Anything else (no trusted A-R line, dmarc=none/fail, a different header.from) is
+ * false: fail closed. Domains with `p=none` (gmail.com among them) still get evaluated -
+ * DMARC passes or fails regardless of the published policy, only enforcement differs.
+ * Use this, never the bare From, wherever "who sent this" grants anything.
+ */
+export function isFromDmarcAligned(from: string, authResults: string | undefined): boolean {
+	if (!authResults) return false;
+	const at = from.lastIndexOf("@");
+	if (at < 0) return false;
+	const domain = from
+		.slice(at + 1)
+		.trim()
+		.toLowerCase();
+	if (!domain) return false;
+	for (const part of authResults.split(";")) {
+		const m = part.trim().match(/^dmarc=pass\b.*?\bheader\.from=([^\s;()]+)/i);
+		if (m && m[1].toLowerCase() === domain) return true;
+	}
+	return false;
+}
+
 export async function parseEmail(rawMime: Uint8Array): Promise<ParsedEmail> {
 	const parser = new PostalMime();
 	const parsed = await parser.parse(rawMime);

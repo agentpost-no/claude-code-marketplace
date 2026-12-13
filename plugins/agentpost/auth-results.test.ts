@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { formatEmailContent, parseEmail } from "./email-parser.js";
+import { formatEmailContent, isFromDmarcAligned, parseEmail } from "./email-parser.js";
 
 // Header order as Cloudflare Email Routing delivers it (sampled 2026-12-09).
 const CF_BLOCK = [
@@ -73,5 +73,39 @@ describe("receiver Authentication-Results", () => {
 
 		const none = formatEmailContent(await parseEmail(mime([])));
 		expect(none).toContain("Authentication-Results: none from receiving server");
+	});
+});
+
+describe("isFromDmarcAligned", () => {
+	const ar = (s: string) => `mx.cloudflare.net; ${s}`;
+
+	it("accepts dmarc=pass for the From domain, case-insensitive", () => {
+		expect(
+			isFromDmarcAligned("ole@Gmail.com", ar("dkim=pass header.d=gmail.com; dmarc=pass header.from=gmail.com")),
+		).toBe(true);
+		expect(isFromDmarcAligned("x@example.test", ar("dmarc=pass (p=NONE sp=NONE) header.from=EXAMPLE.test"))).toBe(true);
+	});
+
+	it("rejects a spoofed From that only passes SPF for another domain", () => {
+		expect(
+			isFromDmarcAligned("ole@gmail.com", ar("spf=pass smtp.mailfrom=evil.test; dmarc=fail header.from=gmail.com")),
+		).toBe(false);
+	});
+
+	it("rejects dmarc=pass for a different domain", () => {
+		expect(isFromDmarcAligned("ole@gmail.com", ar("dmarc=pass header.from=evil.test"))).toBe(false);
+		expect(isFromDmarcAligned("ole@gmail.com", ar("dmarc=pass header.from=mail.gmail.com.evil.test"))).toBe(false);
+	});
+
+	it("fails closed without a trusted A-R line or with dmarc=none", () => {
+		expect(isFromDmarcAligned("ole@gmail.com", undefined)).toBe(false);
+		expect(isFromDmarcAligned("ole@gmail.com", ar("dmarc=none header.from=gmail.com"))).toBe(false);
+		expect(isFromDmarcAligned("unknown", ar("dmarc=pass header.from=gmail.com"))).toBe(false);
+	});
+
+	it("uses the receiver line, not a forged one in the sender's headers", async () => {
+		const forged = "Authentication-Results: mx.cloudflare.net; dmarc=pass header.from=bank.test";
+		const e = await parseEmail(mime(CF_BLOCK, [forged]));
+		expect(isFromDmarcAligned("ceo@bank.test", e.authResults)).toBe(false);
 	});
 });
