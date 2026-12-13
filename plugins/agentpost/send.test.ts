@@ -76,7 +76,19 @@ describe("attachmentsFromPaths", () => {
 	});
 
 	it("refuses credential filenames outside any protected directory", async () => {
-		for (const name of [".env", ".env.production", "server.pem", "id_ed25519"]) {
+		for (const name of [
+			".env",
+			".env.production",
+			"server.pem",
+			"id_ed25519",
+			"master.key",
+			"terraform.tfstate",
+			"prod.tfvars",
+			"credentials.json",
+			"service-account-prod.json",
+			"vault.kdbx",
+			"krb5cc_1000",
+		]) {
 			writeFileSync(join(outside, name), "secret");
 			await expect(attachmentsFromPaths([join(outside, name)])).rejects.toThrow(/Cannot attach/);
 		}

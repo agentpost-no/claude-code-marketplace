@@ -85,7 +85,11 @@ interface AttachRoot {
 async function attachRoots(home: string | null): Promise<AttachRoot[]> {
 	// Claude Code starts the server with cwd = the plugin cache under ~/.claude, so the
 	// user's project only arrives as CLAUDE_PROJECT_DIR. Other hosts get their cwd.
-	const implicit = [tmpdir(), process.cwd()];
+	const implicit = [process.cwd()];
+	// The temp dir only when it is per-user (macOS /var/folders/...). Linux /tmp and
+	// /var/tmp are shared: Kerberos tickets (krb5cc_*) and other tools' dumps live there.
+	const tmp = tmpdir();
+	if (!["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp"].includes(resolve(tmp))) implicit.push(tmp);
 	if (process.env.CLAUDE_PROJECT_DIR?.trim()) implicit.push(process.env.CLAUDE_PROJECT_DIR.trim());
 	if (home) implicit.push(join(home, "Downloads"), join(home, "Desktop"), join(home, "Documents"));
 	const explicit = [attachmentsDir(), ...(process.env.AGENTPOST_ATTACH_DIRS ?? "").split(delimiter)];
@@ -103,7 +107,8 @@ async function attachRoots(home: string | null): Promise<AttachRoot[]> {
 }
 
 /** Filenames that are credentials wherever they sit. */
-const PROTECTED_FILES = /^(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|p12|pfx|keystore))$/i;
+const PROTECTED_FILES =
+	/^(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|p12|pfx|keystore|jks|kdbx|tfstate|tfstate\.backup|tfvars)|master\.key|credentials\.(json|ya?ml|toml)|secrets?\.(json|ya?ml|toml)|service[-_]?account.*\.json|krb5cc.*)$/i;
 
 async function realOrSelf(p: string): Promise<string> {
 	try {

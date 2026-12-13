@@ -7,6 +7,7 @@ import { type AgentpostAccount, CHANNEL_ID, inspectAccount, listAccountIds, reso
 import { startAccount, stopAccount } from "./gateway.js";
 import { resolvePublicAddress } from "./net-guard.js";
 import { getRuntime } from "./registry.js";
+import { normalizeAllowEntry, recipientAddress } from "./sender.js";
 
 /**
  * The agentpost channel.
@@ -178,7 +179,7 @@ const base: Pick<ChannelPlugin<AgentpostAccount>, "id" | "meta" | "capabilities"
 			async sendMedia(ctx) {
 				const attachment = await readMedia(ctx);
 				const sent = await sendMail({
-					to: ctx.to,
+					to: recipientAddress(ctx.to),
 					text: ctx.text,
 					accountId: ctx.accountId,
 					threadId: ctx.threadId,
@@ -194,7 +195,7 @@ const base: Pick<ChannelPlugin<AgentpostAccount>, "id" | "meta" | "capabilities"
 			},
 			async sendText(ctx) {
 				const sent = await sendMail({
-					to: ctx.to,
+					to: recipientAddress(ctx.to),
 					text: ctx.text,
 					accountId: ctx.accountId,
 					threadId: ctx.threadId,
@@ -241,7 +242,7 @@ export const agentpostChannelPlugin = createChatChannelPlugin<AgentpostAccount>(
 			policyPathSuffix: "dmPolicy",
 			allowFromPathSuffix: "allowFrom",
 			approveHint: "Add the address to channels.agentpost.allowFrom.",
-			normalizeEntry: (raw) => raw.trim().toLowerCase(),
+			normalizeEntry: normalizeAllowEntry,
 		},
 	},
 	threading: {
@@ -254,7 +255,7 @@ export const agentpostChannelPlugin = createChatChannelPlugin<AgentpostAccount>(
 		chunkerMode: "text",
 		async sendText(ctx) {
 			const sent = await sendMail({
-				to: ctx.to,
+				to: recipientAddress(ctx.to),
 				text: ctx.text,
 				accountId: ctx.accountId,
 				threadId: ctx.threadId,
@@ -273,7 +274,7 @@ export const agentpostChannelPlugin = createChatChannelPlugin<AgentpostAccount>(
 		async sendMedia(ctx) {
 			const attachment = await readMedia(ctx);
 			const sent = await sendMail({
-				to: ctx.to,
+				to: recipientAddress(ctx.to),
 				text: ctx.text,
 				accountId: ctx.accountId,
 				threadId: ctx.threadId,

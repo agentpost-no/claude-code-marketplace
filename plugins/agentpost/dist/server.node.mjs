@@ -34677,7 +34677,10 @@ var MIME_BY_EXTENSION = {
 };
 var MAX_ATTACHED_FILES = 10;
 async function attachRoots(home) {
-  const implicit = [tmpdir(), process.cwd()];
+  const implicit = [process.cwd()];
+  const tmp = tmpdir();
+  if (!["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp"].includes(resolve(tmp)))
+    implicit.push(tmp);
   if (process.env.CLAUDE_PROJECT_DIR?.trim())
     implicit.push(process.env.CLAUDE_PROJECT_DIR.trim());
   if (home)
@@ -34696,7 +34699,7 @@ async function attachRoots(home) {
   }
   return out;
 }
-var PROTECTED_FILES = /^(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|p12|pfx|keystore))$/i;
+var PROTECTED_FILES = /^(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|p12|pfx|keystore|jks|kdbx|tfstate|tfstate\.backup|tfvars)|master\.key|credentials\.(json|ya?ml|toml)|secrets?\.(json|ya?ml|toml)|service[-_]?account.*\.json|krb5cc.*)$/i;
 async function realOrSelf(p) {
   try {
     return await realpath(p);
