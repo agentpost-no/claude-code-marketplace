@@ -34296,6 +34296,26 @@ function receiverAuthResults(headers) {
   }
   return headers[RECEIVER_BLOCK.findIndex(([k]) => k === "authentication-results")].value;
 }
+function isFromDmarcAligned(from, authResults) {
+  if (!authResults)
+    return false;
+  if (authResults.includes('"'))
+    return false;
+  if ((authResults.match(/\bdmarc=/gi) ?? []).length !== 1)
+    return false;
+  const at = from.lastIndexOf("@");
+  if (at < 0)
+    return false;
+  const domain = from.slice(at + 1).trim().toLowerCase();
+  if (!domain)
+    return false;
+  for (const part of authResults.split(";")) {
+    const m = part.trim().match(/^dmarc=pass\b.*?\bheader\.from=([^\s;()]+)/i);
+    if (m && m[1].toLowerCase() === domain)
+      return true;
+  }
+  return false;
+}
 async function parseEmail(rawMime) {
   const parser = new PostalMime;
   const parsed = await parser.parse(rawMime);
@@ -34524,10 +34544,12 @@ async function processIncomingEmail(encrypted, deps) {
     const self = encrypted.to.trim().toLowerCase();
     const shown = email2.cc.includes(self) ? { ...email2, cc: email2.cc.filter((a) => a !== self) } : email2;
     const content = formatEmailContent(shown, threadContext);
+    const senderAuthenticated = isFromDmarcAligned(email2.from, email2.authResults);
     const meta2 = {
       source: "email",
       message_id: encrypted.id,
       is_verified_reply: String(encrypted.isVerifiedReply),
+      sender_authenticated: String(senderAuthenticated),
       reply_thread_id: replyThreadId
     };
     if (threadContext)
@@ -34550,6 +34572,7 @@ async function processIncomingEmail(encrypted, deps) {
       await deps.deliver({
         id: encrypted.id,
         from: email2.from,
+        senderAuthenticated,
         subject: email2.subject,
         receivedAt: encrypted.receivedAt,
         content,
@@ -34602,7 +34625,8 @@ function formatDeliveryNotification(notification) {
 
 // send.ts
 import { readFile, realpath } from "node:fs/promises";
-import { basename, resolve, sep } from "node:path";
+import { tmpdir } from "node:os";
+import { basename, delimiter, join as join4, resolve, sep } from "node:path";
 
 // worker-version.ts
 var CC_MIN_PROTOCOL_VERSION = 4;
@@ -34652,28 +34676,65 @@ var MIME_BY_EXTENSION = {
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 };
 var MAX_ATTACHED_FILES = 10;
-var PROTECTED_DIRS = [".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gcloud"];
-var PROTECTED_FILES = /^(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|p12|pfx|keystore))$/i;
+async function attachRoots(home) {
+  const implicit = [process.cwd()];
+  const tmp = tmpdir();
+  if (!["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp"].includes(resolve(tmp)))
+    implicit.push(tmp);
+  if (process.env.CLAUDE_PROJECT_DIR?.trim())
+    implicit.push(process.env.CLAUDE_PROJECT_DIR.trim());
+  if (home)
+    implicit.push(join4(home, "Downloads"), join4(home, "Desktop"), join4(home, "Documents"));
+  const explicit = [attachmentsDir(), ...(process.env.AGENTPOST_ATTACH_DIRS ?? "").split(delimiter)];
+  const all = [
+    ...implicit.map((dir) => ({ dir, explicit: false })),
+    ...explicit.filter((d) => d.trim()).map((dir) => ({ dir: dir.trim(), explicit: true }))
+  ];
+  const out = [];
+  for (const r of all) {
+    const dir = await realOrSelf(resolve(r.dir));
+    if (dir === sep || home && isWithin(home, dir))
+      continue;
+    out.push({ dir, explicit: r.explicit });
+  }
+  return out;
+}
+var PROTECTED_FILES = /^(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|p12|pfx|keystore|jks|kdbx|tfstate|tfstate\.backup|tfvars)|master\.key|credentials\.(json|ya?ml|toml)|secrets?\.(json|ya?ml|toml)|service[-_]?account.*\.json|krb5cc.*)$/i;
+async function realOrSelf(p) {
+  try {
+    return await realpath(p);
+  } catch {
+    return p;
+  }
+}
+function isWithin(inner, outer) {
+  return inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep);
+}
+function hasHiddenSegmentBelow(path, base) {
+  return path.slice(base.length).split(sep).some((seg) => seg.startsWith("."));
+}
 async function attachmentsFromPaths(paths) {
   if (paths.length > MAX_ATTACHED_FILES) {
     throw new Error(`Too many attachments: ${paths.length}, limit is ${MAX_ATTACHED_FILES}`);
   }
-  let protectedRoot = resolve(storageHome());
-  try {
-    protectedRoot = await realpath(protectedRoot);
-  } catch {}
+  const home = process.env.HOME ? await realOrSelf(resolve(process.env.HOME)) : null;
+  const protectedRoot = await realOrSelf(resolve(storageHome()));
+  const inboundDir = await realOrSelf(resolve(attachmentsDir()));
+  const roots = await attachRoots(home);
   const out = [];
   for (const filePath of paths) {
-    let resolved = resolve(filePath);
-    try {
-      resolved = await realpath(resolved);
-    } catch {}
-    const segments = resolved.split(sep);
-    const inProtectedDir = PROTECTED_DIRS.some((dir) => {
-      const parts = dir.split("/");
-      return segments.some((_, i) => parts.every((part, j) => segments[i + j] === part));
+    const resolved = await realOrSelf(resolve(filePath));
+    const allowed = roots.some((r) => {
+      if (resolved === r.dir || !isWithin(resolved, r.dir))
+        return false;
+      if (hasHiddenSegmentBelow(resolved, r.dir))
+        return false;
+      if (!r.explicit && home && isWithin(resolved, home) && hasHiddenSegmentBelow(resolved, home))
+        return false;
+      return true;
     });
-    if (resolved === protectedRoot || resolved.startsWith(protectedRoot + sep) || inProtectedDir || PROTECTED_FILES.test(basename(resolved))) {
+    const inStorage = isWithin(resolved, protectedRoot) && !isWithin(resolved, inboundDir);
+    if (!allowed || inStorage || PROTECTED_FILES.test(basename(resolved))) {
       throw new Error(`Cannot attach ${basename(filePath)}`);
     }
     let buf;
@@ -35121,7 +35182,7 @@ function toolError(message) {
 function toolOk(message) {
   return { content: [{ type: "text", text: message }] };
 }
-var mcp = new Server({ name: "agentpost", version: "0.0.10" }, {
+var mcp = new Server({ name: "agentpost", version: "0.0.11" }, {
   capabilities: {
     tools: {},
     experimental: { "claude/channel": {} }
@@ -35198,7 +35259,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
           },
           file_paths: {
             type: "array",
-            description: "Local file paths to attach. Files are read and base64-encoded automatically.",
+            description: "Local file paths to attach. Allowed: project dir, cwd, temp dir, received attachments, ~/Downloads, ~/Desktop, ~/Documents, AGENTPOST_ATTACH_DIRS. Hidden files/dirs refused.",
             items: { type: "string" }
           }
         },

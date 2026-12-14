@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setStorageHome, storageHome } from "./paths.js";
@@ -25,6 +25,8 @@ writeFileSync(join(home, "config.json"), '{"email":"a@b.no"}');
 
 const outside = mkdtempSync(join(tmpdir(), "agentpost-ok-"));
 writeFileSync(join(outside, "report.pdf"), "a normal attachment");
+// Explicit root: on Linux the shared /tmp is deliberately not an implicit one.
+process.env.AGENTPOST_ATTACH_DIRS = outside;
 
 describe("attachmentsFromPaths", () => {
 	it("refuses the private key", async () => {
@@ -76,7 +78,19 @@ describe("attachmentsFromPaths", () => {
 	});
 
 	it("refuses credential filenames outside any protected directory", async () => {
-		for (const name of [".env", ".env.production", "server.pem", "id_ed25519"]) {
+		for (const name of [
+			".env",
+			".env.production",
+			"server.pem",
+			"id_ed25519",
+			"master.key",
+			"terraform.tfstate",
+			"prod.tfvars",
+			"credentials.json",
+			"service-account-prod.json",
+			"vault.kdbx",
+			"krb5cc_1000",
+		]) {
 			writeFileSync(join(outside, name), "secret");
 			await expect(attachmentsFromPaths([join(outside, name)])).rejects.toThrow(/Cannot attach/);
 		}
@@ -88,6 +102,83 @@ describe("attachmentsFromPaths", () => {
 			writeFileSync(join(outside, name), "fine");
 			const [a] = await attachmentsFromPaths([join(outside, name)]);
 			expect(a.name).toBe(name);
+		}
+	});
+
+	it("does not treat a shared /tmp as an implicit root", async () => {
+		const saved = process.env.AGENTPOST_ATTACH_DIRS;
+		try {
+			delete process.env.AGENTPOST_ATTACH_DIRS;
+			if (["/tmp", "/private/tmp"].includes(realpathSync(tmpdir()))) {
+				await expect(attachmentsFromPaths([join(outside, "report.pdf")])).rejects.toThrow(/Cannot attach/);
+			}
+		} finally {
+			process.env.AGENTPOST_ATTACH_DIRS = saved;
+		}
+	});
+
+	it("refuses files outside every allowed root", async () => {
+		// An allowlist: a system file nobody listed is still out of reach.
+		await expect(attachmentsFromPaths(["/etc/hosts"])).rejects.toThrow(/Cannot attach/);
+	});
+
+	it("refuses hidden directories and dotfiles the old denylist missed", async () => {
+		const cases = [
+			[".netrc"],
+			[".git-credentials"],
+			[".claude", ".credentials.json"],
+			[".config", "gh", "hosts.yml"],
+			[".zsh_history"],
+		];
+		for (const parts of cases) {
+			const file = join(outside, ...parts);
+			mkdirSync(join(file, ".."), { recursive: true });
+			writeFileSync(file, "secret");
+			await expect(attachmentsFromPaths([file])).rejects.toThrow(/Cannot attach/);
+		}
+	});
+
+	it("still forwards a received attachment from the inbound dir", async () => {
+		const dir = join(home, "attachments", "2026-12-13");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "invoice.pdf"), "pdf");
+		const [a] = await attachmentsFromPaths([join(dir, "invoice.pdf")]);
+		expect(a.name).toBe("invoice.pdf");
+	});
+
+	it("treats HOME as the boundary for hidden dirs, whatever the cwd", async () => {
+		const fakeHome = mkdtempSync(join(tmpdir(), "agentpost-home-"));
+		const saved = { HOME: process.env.HOME, dirs: process.env.AGENTPOST_ATTACH_DIRS, cwd: process.cwd() };
+		try {
+			process.env.HOME = fakeHome;
+			const hiddenProject = join(fakeHome, ".claude", "proj");
+			mkdirSync(hiddenProject, { recursive: true });
+			writeFileSync(join(hiddenProject, "notes.txt"), "x");
+			writeFileSync(join(fakeHome, "plain.txt"), "x");
+			process.chdir(hiddenProject);
+			// cwd inside ~/.claude must not open ~/.claude itself.
+			await expect(attachmentsFromPaths([join(hiddenProject, "notes.txt")])).rejects.toThrow(/Cannot attach/);
+
+			// HOME (or an ancestor) as an explicit root is ignored, not "allow everything".
+			process.env.AGENTPOST_ATTACH_DIRS = fakeHome;
+			process.chdir(saved.cwd);
+			const fakeHomeReal = realpathSync(fakeHome);
+			if (!fakeHomeReal.startsWith(realpathSync(tmpdir()))) {
+				await expect(attachmentsFromPaths([join(fakeHome, "plain.txt")])).rejects.toThrow(/Cannot attach/);
+			}
+
+			// An explicit root inside a dot-dir is the user's choice and works.
+			const workspace = join(fakeHome, ".openclaw", "workspace");
+			mkdirSync(workspace, { recursive: true });
+			writeFileSync(join(workspace, "out.csv"), "a,b");
+			process.env.AGENTPOST_ATTACH_DIRS = workspace;
+			const [a] = await attachmentsFromPaths([join(workspace, "out.csv")]);
+			expect(a.name).toBe("out.csv");
+		} finally {
+			process.env.HOME = saved.HOME;
+			if (saved.dirs === undefined) delete process.env.AGENTPOST_ATTACH_DIRS;
+			else process.env.AGENTPOST_ATTACH_DIRS = saved.dirs;
+			process.chdir(saved.cwd);
 		}
 	});
 

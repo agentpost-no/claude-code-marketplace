@@ -6,6 +6,7 @@ import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { type AgentpostAccount, accountAddress, CHANNEL_ID } from "./account.js";
 import { deleteRuntime, listRuntimes, setRuntime } from "./registry.js";
 import { createMailRuntime } from "./runtime.js";
+import { senderIdentity } from "./sender.js";
 
 const CHANNEL_LABEL = "Agentpost";
 
@@ -84,15 +85,16 @@ export async function startAccount(ctx: GatewayContext): Promise<void> {
 
 		async onMail(item) {
 			if (!pluginApi) throw new Error("agentpost plugin api unavailable");
+			const sender = senderIdentity(item);
 			await dispatchInboundDirectDmWithRuntime({
 				cfg,
 				runtime: pluginApi.runtime,
 				channel: CHANNEL_ID,
 				channelLabel: CHANNEL_LABEL,
 				accountId,
-				peer: { kind: "direct", id: item.from },
-				senderId: item.from,
-				senderAddress: item.from,
+				peer: { kind: "direct", id: sender },
+				senderId: sender,
+				senderAddress: sender,
 				recipientAddress: accountAddress(account) ?? runtime.address() ?? "",
 				conversationLabel: item.subject,
 				// Already wrapped in UNTRUSTED EXTERNAL CONTENT markers by the core.
