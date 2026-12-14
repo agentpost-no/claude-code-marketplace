@@ -19,7 +19,8 @@ commit `dist/` in the same commit.
 
 ## Files
 
-- `server.ts` - MCP server. Tools: register_email, send_email (with file_paths, cc), reply_to_email (cc), check_inbox.
+- `server.ts` - MCP server. Tools: register_email, send_email (with file_paths, cc), reply_to_email (cc), check_inbox, block_sender, unblock_sender.
+- `blocks.ts` - blockSender/unblockSender: Bearer REST to worker `/api/agents/:name/blocks`. 404 without JSON = old worker.
 - `mail.ts` - Host-independent inbound pipeline: decrypt, parse, persist, deliver, ack.
 - `send.ts` - REST send, sendNewEmail (signs a thread id), replyToThread. Resolves cc for every host.
 - `recipients.ts` - Cc rules, pure: isValidAddress, normalizeCc (tool input, strict), inheritCc (stored list, lenient).
