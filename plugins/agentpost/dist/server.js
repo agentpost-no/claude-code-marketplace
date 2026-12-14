@@ -35328,7 +35328,12 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         type: "object",
         properties: {
           address: { type: "string", description: "user@domain, or @domain for the whole domain" },
-          days: { type: "number", description: "Block length in days (1-365). Omit to block until unblocked." }
+          days: {
+            type: "integer",
+            minimum: 1,
+            maximum: 365,
+            description: "Block length in whole days. Omit to block until unblocked."
+          }
         },
         required: ["address"]
       }
