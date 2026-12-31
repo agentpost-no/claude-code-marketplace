@@ -34652,7 +34652,7 @@ function formatDeliveryNotification(notification) {
 
 // send.ts
 import { readFile, realpath } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, join as join4, resolve, sep } from "node:path";
 
 // worker-version.ts
@@ -34744,7 +34744,8 @@ async function attachmentsFromPaths(paths) {
   if (paths.length > MAX_ATTACHED_FILES) {
     throw new Error(`Too many attachments: ${paths.length}, limit is ${MAX_ATTACHED_FILES}`);
   }
-  const home = process.env.HOME ? await realOrSelf(resolve(process.env.HOME)) : null;
+  const homePath = process.env.HOME || homedir();
+  const home = homePath ? await realOrSelf(resolve(homePath)) : null;
   const protectedRoot = await realOrSelf(resolve(storageHome()));
   const inboundDir = await realOrSelf(resolve(attachmentsDir()));
   const roots = await attachRoots(home);
@@ -34857,7 +34858,7 @@ async function sendNewEmail(params, ctx) {
   }
   return { ...result, cc: ccOut.cc, threadId };
 }
-async function replyToThread(threadId, body, ctx, cc) {
+async function replyToThread(threadId, body, ctx, cc, content = {}) {
   const thread = lookupThread(threadId);
   if (!thread)
     return { success: false, error: `Thread not found: ${threadId}` };
@@ -34878,6 +34879,8 @@ async function replyToThread(threadId, body, ctx, cc) {
     ...ccOut,
     subject,
     body,
+    ...content.html_body ? { html_body: content.html_body } : {},
+    ...content.attachments?.length ? { attachments: content.attachments } : {},
     custom_headers: {
       "X-Agentpost-Thread-Id": threadId,
       ...thread.messageId ? { "In-Reply-To": thread.messageId } : {}
@@ -35209,7 +35212,7 @@ function toolError(message) {
 function toolOk(message) {
   return { content: [{ type: "text", text: message }] };
 }
-var mcp = new Server({ name: "agentpost", version: "0.0.12" }, {
+var mcp = new Server({ name: "agentpost", version: "0.0.13" }, {
   capabilities: {
     tools: {},
     experimental: { "claude/channel": {} }
@@ -35224,6 +35227,30 @@ var mcp = new Server({ name: "agentpost", version: "0.0.12" }, {
     "Use send_email to compose new emails and reply_to_email to reply in existing threads."
   ].join(" ")
 });
+var CONTENT_PROPERTIES = {
+  html_body: {
+    type: "string",
+    description: "HTML email body. When provided, sends as HTML with plain text body as fallback."
+  },
+  attachments: {
+    type: "array",
+    description: "File attachments as base64. Each item: { name, content (base64), contentType }.",
+    items: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Filename (e.g. 'report.pdf')" },
+        content: { type: "string", description: "File content as base64" },
+        contentType: { type: "string", description: "MIME type (e.g. 'application/pdf')" }
+      },
+      required: ["name", "content", "contentType"]
+    }
+  },
+  file_paths: {
+    type: "array",
+    description: "Local file paths to attach. Allowed: project dir, cwd, temp dir, received attachments, ~/Downloads, ~/Desktop, ~/Documents, AGENTPOST_ATTACH_DIRS. Hidden files/dirs refused.",
+    items: { type: "string" }
+  }
+};
 mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: [
     {
@@ -35258,10 +35285,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
           cc: { type: "array", description: "CC recipients (max 10)", items: { type: "string" } },
           subject: { type: "string", description: "Email subject (UTF-8, supports æøå)" },
           body: { type: "string", description: "Plain text email body (UTF-8, supports æøå)" },
-          html_body: {
-            type: "string",
-            description: "HTML email body. When provided, sends as HTML with plain text body as fallback."
-          },
+          html_body: CONTENT_PROPERTIES.html_body,
           on_behalf_of: {
             type: "string",
             description: "Name of the person this email is sent on behalf of. Shows as 'Agent on behalf of Name' in the From field."
@@ -35271,24 +35295,8 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
             enum: ["no", "en"],
             description: "Language for the email footer. 'no' for Norwegian, 'en' for English. Defaults to 'en'."
           },
-          attachments: {
-            type: "array",
-            description: "File attachments as base64. Each item: { name, content (base64), contentType }.",
-            items: {
-              type: "object",
-              properties: {
-                name: { type: "string", description: "Filename (e.g. 'report.pdf')" },
-                content: { type: "string", description: "File content as base64" },
-                contentType: { type: "string", description: "MIME type (e.g. 'application/pdf')" }
-              },
-              required: ["name", "content", "contentType"]
-            }
-          },
-          file_paths: {
-            type: "array",
-            description: "Local file paths to attach. Allowed: project dir, cwd, temp dir, received attachments, ~/Downloads, ~/Desktop, ~/Documents, AGENTPOST_ATTACH_DIRS. Hidden files/dirs refused.",
-            items: { type: "string" }
-          }
+          attachments: CONTENT_PROPERTIES.attachments,
+          file_paths: CONTENT_PROPERTIES.file_paths
         },
         required: ["to", "subject", "body"]
       }
@@ -35312,12 +35320,15 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: "reply_to_email",
-      description: "Reply to an existing email thread. Replies to all: the thread's Cc list is kept (the result lists who got it). Supports full UTF-8 (including æ, ø, å).",
+      description: "Reply to an existing email thread. Replies to all: the thread's Cc list is kept (the result lists who got it). Takes HTML and attachments like send_email. Supports full UTF-8 (including æ, ø, å).",
       inputSchema: {
         type: "object",
         properties: {
           thread_id: { type: "string", description: "Thread ID from the original email notification" },
           body: { type: "string", description: "Plain text reply body (UTF-8, supports æøå)" },
+          html_body: CONTENT_PROPERTIES.html_body,
+          attachments: CONTENT_PROPERTIES.attachments,
+          file_paths: CONTENT_PROPERTIES.file_paths,
           cc: {
             type: "array",
             description: "CC recipients (max 10). Replaces the thread's Cc list when given; [] replies to the sender only. Omit to keep it.",
@@ -35418,13 +35429,11 @@ ${entry.content}`;
     }
     case "send_email": {
       const { to, cc, subject, body, html_body, on_behalf_of, footer_language, attachments, file_paths } = args;
-      let allAttachments = [...attachments ?? []];
-      if (file_paths?.length) {
-        try {
-          allAttachments = [...allAttachments, ...await attachmentsFromPaths(file_paths)];
-        } catch (err) {
-          return toolError(err instanceof Error ? err.message : String(err));
-        }
+      let allAttachments;
+      try {
+        allAttachments = await collectAttachments(attachments, file_paths);
+      } catch (err) {
+        return toolError(err instanceof Error ? err.message : String(err));
       }
       const blocked = guardSend(to, config2.email, (m) => console.error(`[agentpost] ${m}`));
       if (blocked)
@@ -35448,12 +35457,21 @@ ${entry.content}`;
       return toolError(`Failed to send email: ${result.error}`);
     }
     case "reply_to_email": {
-      const { thread_id, body, cc } = args;
+      const { thread_id, body, cc, html_body, attachments, file_paths } = args;
       const thread = lookupThread(thread_id);
+      let allAttachments;
+      try {
+        allAttachments = await collectAttachments(attachments, file_paths);
+      } catch (err) {
+        return toolError(err instanceof Error ? err.message : String(err));
+      }
       const blocked = thread ? guardSend(thread.to, config2.email, (m) => console.error(`[agentpost] ${m}`)) : null;
       if (blocked)
         return toolError(blocked.error);
-      const result = await replyToThread(thread_id, body, { ...sendContext(config2), fromAddress: config2.email }, cc);
+      const result = await replyToThread(thread_id, body, { ...sendContext(config2), fromAddress: config2.email }, cc, {
+        html_body,
+        attachments: allAttachments
+      });
       if (result.success) {
         if (result.status === "awaiting_approval") {
           return toolOk(`Reply to ${result.to}${formatCcNote(result.cc)} is queued and awaiting owner approval. The reply has NOT been sent yet. Do NOT tell the user to check their inbox. You will receive an automatic notification when the owner approves or rejects it. Thread ID: ${thread_id}`);
@@ -35535,6 +35553,9 @@ async function pollForActivation(cfg) {
   } catch (err) {
     return toolError(`Status check failed: ${err instanceof Error ? err.message : String(err)}`);
   }
+}
+async function collectAttachments(blobs, paths) {
+  return [...blobs ?? [], ...paths?.length ? await attachmentsFromPaths(paths) : []];
 }
 function sendContext(cfg) {
   return { workerUrl: cfg.workerUrl, username: cfg.username, accessToken: wsClient?.getAccessToken() ?? null };

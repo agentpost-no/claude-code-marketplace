@@ -60,7 +60,7 @@ chat - and an arriving email surfaces in that same session. Replying is a tool c
 | Tool | For |
 | --- | --- |
 | `agentpost_send_email` | A new email: subject, body, optional `cc` (max 10), optional HTML alternative, attachments, on-behalf-of, footer language |
-| `agentpost_reply` | A reply inside an existing thread, keeping its subject and In-Reply-To chain. Replies to all: optional `cc` replaces the thread's Cc list |
+| `agentpost_reply` | A reply inside an existing thread, keeping its subject and In-Reply-To chain, with optional HTML alternative and attachments. Replies to all: optional `cc` replaces the thread's Cc list |
 | `agentpost_check_inbox` | Unread mail and notices, for when the gateway was down |
 
 Replies are reply-all. Inbound mail records everyone else on it, and `agentpost_reply` puts

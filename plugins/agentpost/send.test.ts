@@ -182,6 +182,26 @@ describe("attachmentsFromPaths", () => {
 		}
 	});
 
+	it("finds the home directory when HOME is unset, as it is on Windows", async () => {
+		if (process.platform !== "win32") return; // Elsewhere homedir() ignores USERPROFILE.
+		const fakeHome = mkdtempSync(join(tmpdir(), "agentpost-winhome-"));
+		const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, cwd: process.cwd() };
+		try {
+			delete process.env.HOME;
+			process.env.USERPROFILE = fakeHome;
+			const hiddenProject = join(fakeHome, ".claude", "proj");
+			mkdirSync(hiddenProject, { recursive: true });
+			writeFileSync(join(hiddenProject, "notes.txt"), "x");
+			process.chdir(hiddenProject);
+			// Allowed through the cwd root unless the hidden segment below home is seen.
+			await expect(attachmentsFromPaths([join(hiddenProject, "notes.txt")])).rejects.toThrow(/Cannot attach/);
+		} finally {
+			if (saved.HOME !== undefined) process.env.HOME = saved.HOME;
+			process.env.USERPROFILE = saved.USERPROFILE;
+			process.chdir(saved.cwd);
+		}
+	});
+
 	it("caps how many files one message can carry", async () => {
 		const many = Array.from({ length: 11 }, () => join(outside, "report.pdf"));
 		await expect(attachmentsFromPaths(many)).rejects.toThrow(/Too many attachments/);

@@ -456,6 +456,26 @@ describe("sending cc", () => {
 			expect(w.sends()[1].body?.cc).toEqual(["bob@example.com", "dave@example.com"]);
 		});
 
+		it("carries HTML and attachments inside the thread", async () => {
+			const w = worker(4);
+			const id = inbound({ cc: [], messageId: "<original@example.com>" });
+			const attachments = [{ name: "photo.png", content: "aGk=", contentType: "image/png" }];
+			const result = await replyToThread(id, "ok", ctx(), undefined, { html_body: "<p>ok</p>", attachments });
+			expect(result.success).toBe(true);
+			const sent = w.sends()[0].body;
+			expect(sent?.body).toBe("ok");
+			expect(sent?.html_body).toBe("<p>ok</p>");
+			expect(sent?.attachments).toEqual(attachments);
+			expect((sent?.custom_headers as Record<string, string>)["In-Reply-To"]).toBe("<original@example.com>");
+		});
+
+		it("leaves html_body and attachments off a plain reply", async () => {
+			const w = worker(4);
+			await replyToThread(inbound({ cc: [] }), "ok", ctx(), undefined, { attachments: [] });
+			expect(w.sends()[0].body).not.toHaveProperty("html_body");
+			expect(w.sends()[0].body).not.toHaveProperty("attachments");
+		});
+
 		it("an explicit cc replaces the inherited list", async () => {
 			const w = worker(4);
 			const id = inbound();
