@@ -22997,14 +22997,14 @@ var require_turndown_cjs = __commonJS((exports, module) => {
       } else if (node.nodeType === 1) {
         replacement = replacementForNode.call(self, node);
       }
-      return join3(output, replacement);
+      return join4(output, replacement);
     }, "");
   }
   function postProcess(output) {
     var self = this;
     this.rules.forEach(function(rule) {
       if (typeof rule.append === "function") {
-        output = join3(output, rule.append(self.options));
+        output = join4(output, rule.append(self.options));
       }
     });
     return output.replace(/^[\t\r\n]+/, "").replace(/[\t\r\n\s]+$/, "");
@@ -23017,7 +23017,7 @@ var require_turndown_cjs = __commonJS((exports, module) => {
       content = content.trim();
     return whitespace.leading + rule.replacement(content, node, this.options) + whitespace.trailing;
   }
-  function join3(output, replacement) {
+  function join4(output, replacement) {
     var s1 = trimTrailingNewlines(output);
     var s2 = trimLeadingNewlines(replacement);
     var nls = Math.max(output.length - s1.length, replacement.length - s2.length);
@@ -30213,10 +30213,21 @@ import { createRequire } from "node:module";
 import { join as join2 } from "node:path";
 
 // paths.ts
+import { homedir } from "node:os";
 import { join } from "node:path";
 var override = null;
+function setStorageHome(dir) {
+  override = dir;
+}
+function userHome() {
+  return process.env.HOME || homedir();
+}
+var CHANNEL_DIR = join(".claude", "channels", "agentpost");
+function hasExplicitStorageHome() {
+  return override !== null || Boolean(process.env.AGENTPOST_HOME?.trim());
+}
 function storageHome() {
-  return override ?? (process.env.AGENTPOST_HOME?.trim() || join(process.env.HOME ?? "~", ".claude", "channels", "agentpost"));
+  return override ?? (process.env.AGENTPOST_HOME?.trim() || join(userHome(), CHANNEL_DIR));
 }
 function keysDir() {
   return join(storageHome(), "keys");
@@ -30288,14 +30299,34 @@ function sha256(data) {
 }
 
 // file-store.ts
-import { chmodSync as chmodSync2, existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { chmodSync as chmodSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync, rmSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { dirname } from "node:path";
 var tmpCounter = 0;
+var LOCK_ERRORS = new Set(["EPERM", "EACCES", "EBUSY"]);
+var LOCK_ATTEMPTS = 60;
+function retryWhileLocked(operation) {
+  for (let attempt = 1;; attempt++) {
+    try {
+      return operation();
+    } catch (err) {
+      const code = err.code ?? "";
+      if (process.platform !== "win32" || !LOCK_ERRORS.has(code) || attempt >= LOCK_ATTEMPTS)
+        throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + Math.random() * 40);
+    }
+  }
+}
 function loadJsonFile(path, defaultValue) {
-  if (!existsSync2(path))
-    return defaultValue;
+  let raw;
   try {
-    return JSON.parse(readFileSync2(path, "utf-8"));
+    raw = retryWhileLocked(() => readFileSync2(path, "utf-8"));
+  } catch (err) {
+    if (err.code === "ENOENT")
+      return defaultValue;
+    throw err;
+  }
+  try {
+    return JSON.parse(raw);
   } catch {
     try {
       renameSync(path, `${path}.bad`);
@@ -30307,9 +30338,14 @@ function saveJsonFile(path, data) {
   mkdirSync2(dirname(path), { recursive: true, mode: 448 });
   tmpCounter = (tmpCounter + 1) % 1e6;
   const tmp = `${path}.${process.pid}.${tmpCounter}.tmp`;
-  writeFileSync2(tmp, JSON.stringify(data, null, 2), { mode: 384 });
-  chmodSync2(tmp, 384);
-  renameSync(tmp, path);
+  try {
+    writeFileSync2(tmp, JSON.stringify(data, null, 2), { mode: 384 });
+    chmodSync2(tmp, 384);
+    retryWhileLocked(() => renameSync(tmp, path));
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 
 // inbox.ts
@@ -30372,9 +30408,67 @@ function recentEntries(limit) {
   return entries.slice(Math.max(0, entries.length - Math.max(1, limit)));
 }
 
+// legacy-home.ts
+import { cpSync, existsSync as existsSync2, mkdirSync as mkdirSync3, readdirSync, readFileSync as readFileSync3, renameSync as renameSync2, rmSync as rmSync2, statSync } from "node:fs";
+import { dirname as dirname2, join as join3, resolve, sep } from "node:path";
+function adoptLegacyHome(cwd = process.cwd(), log = console.error) {
+  if (process.env.HOME || hasExplicitStorageHome())
+    return;
+  const target = storageHome();
+  if (existsSync2(join3(target, "config.json")))
+    return;
+  const claudeDir = process.env.CLAUDE_CONFIG_DIR?.trim() || join3(userHome(), ".claude");
+  const cacheRoot = resolve(claudeDir, "plugins") + sep;
+  if (!resolve(cwd).toLowerCase().startsWith(cacheRoot.toLowerCase()))
+    return;
+  const found = findLegacyHomes(cwd);
+  if (found.length === 0)
+    return;
+  const source = found[0];
+  if (found.length > 1) {
+    log(`[agentpost] Several old identities found, using the latest. Left in place: ${found.slice(1).join(", ")}`);
+  }
+  const staging = `${target}.${process.pid}.tmp`;
+  try {
+    mkdirSync3(dirname2(target), { recursive: true, mode: 448 });
+    cpSync(source, staging, { recursive: true });
+    if (existsSync2(join3(target, "config.json"))) {
+      rmSync2(staging, { recursive: true, force: true });
+      return;
+    }
+    if (existsSync2(target))
+      renameSync2(target, `${target}.unregistered-${Date.now()}`);
+    renameSync2(staging, target);
+    log(`[agentpost] Moved to a permanent location: copied ${source} to ${target}`);
+  } catch (err) {
+    rmSync2(staging, { recursive: true, force: true });
+    if (existsSync2(join3(target, "config.json")))
+      return;
+    setStorageHome(source);
+    log(`[agentpost] Could not copy ${source} to ${target}, using it in place: ${String(err)}`);
+  }
+}
+function findLegacyHomes(cwd) {
+  const versions2 = dirname2(resolve(cwd));
+  const out = [];
+  for (const entry of readdirSync(versions2, { withFileTypes: true })) {
+    if (!entry.isDirectory())
+      continue;
+    const dir = join3(versions2, entry.name, "~", CHANNEL_DIR);
+    try {
+      const configFile = join3(dir, "config.json");
+      const config2 = JSON.parse(readFileSync3(configFile, "utf-8"));
+      if (!config2 || !existsSync2(join3(dir, "keys", "private.key")))
+        continue;
+      out.push({ dir, active: config2.status === "active", modified: statSync(configFile).mtimeMs });
+    } catch {}
+  }
+  return out.sort((a, b) => Number(b.active) - Number(a.active) || b.modified - a.modified).map((candidate) => candidate.dir);
+}
+
 // email-parser.ts
-import { existsSync as existsSync3, mkdirSync as mkdirSync3, writeFileSync as writeFileSync3 } from "node:fs";
-import { join as join3 } from "node:path";
+import { existsSync as existsSync3, mkdirSync as mkdirSync4, writeFileSync as writeFileSync3 } from "node:fs";
+import { join as join4 } from "node:path";
 
 // node_modules/postal-mime/src/decode-strings.js
 var textEncoder = new TextEncoder;
@@ -30425,9 +30519,9 @@ async function blobToArrayBuffer(blob) {
     return await blob.arrayBuffer();
   }
   const fr = new FileReader;
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve2, reject) => {
     fr.onload = function(e) {
-      resolve(e.target.result);
+      resolve2(e.target.result);
     };
     fr.onerror = function(e) {
       reject(fr.error);
@@ -30925,16 +31019,16 @@ class MimeNode {
     this.rawHeaderLines = [];
     for (let i = this.headerLines.length - 1;i >= 0; i--) {
       let rawLine = this.headerLines[i];
-      let sep = rawLine.indexOf(":");
-      let rawKey = sep < 0 ? rawLine.trim() : rawLine.substr(0, sep).trim();
+      let sep2 = rawLine.indexOf(":");
+      let rawKey = sep2 < 0 ? rawLine.trim() : rawLine.substr(0, sep2).trim();
       this.rawHeaderLines.push({
         key: rawKey.toLowerCase(),
         line: rawLine
       });
       let normalizedLine = rawLine.replace(/\s+/g, " ");
-      sep = normalizedLine.indexOf(":");
-      let key = sep < 0 ? normalizedLine.trim() : normalizedLine.substr(0, sep).trim();
-      let value = sep < 0 ? "" : normalizedLine.substr(sep + 1).trim();
+      sep2 = normalizedLine.indexOf(":");
+      let key = sep2 < 0 ? normalizedLine.trim() : normalizedLine.substr(0, sep2).trim();
+      let value = sep2 < 0 ? "" : normalizedLine.substr(sep2 + 1).trim();
       this.headers.push({ key: key.toLowerCase(), originalKey: key, value });
       switch (key.toLowerCase()) {
         case "content-type":
@@ -34427,10 +34521,10 @@ function uniquePath(dir, filename) {
   const dot = filename.lastIndexOf(".");
   const base = dot > 0 ? filename.slice(0, dot) : filename;
   const ext = dot > 0 ? filename.slice(dot) : "";
-  let savePath = join3(dir, filename);
+  let savePath = join4(dir, filename);
   let counter = 1;
   while (existsSync3(savePath)) {
-    savePath = join3(dir, `${base}_${counter}${ext}`);
+    savePath = join4(dir, `${base}_${counter}${ext}`);
     counter++;
   }
   return savePath;
@@ -34439,8 +34533,8 @@ function saveAttachments(attachments, date4) {
   if (attachments.length === 0)
     return [];
   const dateStr = date4.slice(0, 10);
-  const dir = join3(attachmentsDir(), dateStr);
-  mkdirSync3(dir, { recursive: true, mode: 448 });
+  const dir = join4(attachmentsDir(), dateStr);
+  mkdirSync4(dir, { recursive: true, mode: 448 });
   return attachments.map((a) => {
     const filename = sanitizeFilename(a.filename);
     const savePath = uniquePath(dir, filename);
@@ -34652,8 +34746,8 @@ function formatDeliveryNotification(notification) {
 
 // send.ts
 import { readFile, realpath } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { basename, delimiter, join as join4, resolve, sep } from "node:path";
+import { tmpdir } from "node:os";
+import { basename, delimiter, join as join5, resolve as resolve2, sep as sep2 } from "node:path";
 
 // worker-version.ts
 var CC_MIN_PROTOCOL_VERSION = 4;
@@ -34706,12 +34800,12 @@ var MAX_ATTACHED_FILES = 10;
 async function attachRoots(home) {
   const implicit = [process.cwd()];
   const tmp = tmpdir();
-  if (!["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp"].includes(resolve(tmp)))
+  if (!["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp"].includes(resolve2(tmp)))
     implicit.push(tmp);
   if (process.env.CLAUDE_PROJECT_DIR?.trim())
     implicit.push(process.env.CLAUDE_PROJECT_DIR.trim());
   if (home)
-    implicit.push(join4(home, "Downloads"), join4(home, "Desktop"), join4(home, "Documents"));
+    implicit.push(join5(home, "Downloads"), join5(home, "Desktop"), join5(home, "Documents"));
   const explicit = [attachmentsDir(), ...(process.env.AGENTPOST_ATTACH_DIRS ?? "").split(delimiter)];
   const all = [
     ...implicit.map((dir) => ({ dir, explicit: false })),
@@ -34719,8 +34813,8 @@ async function attachRoots(home) {
   ];
   const out = [];
   for (const r of all) {
-    const dir = await realOrSelf(resolve(r.dir));
-    if (dir === sep || home && isWithin(home, dir))
+    const dir = await realOrSelf(resolve2(r.dir));
+    if (dir === sep2 || home && isWithin(home, dir))
       continue;
     out.push({ dir, explicit: r.explicit });
   }
@@ -34735,23 +34829,23 @@ async function realOrSelf(p) {
   }
 }
 function isWithin(inner, outer) {
-  return inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep);
+  return inner === outer || inner.startsWith(outer.endsWith(sep2) ? outer : outer + sep2);
 }
 function hasHiddenSegmentBelow(path, base) {
-  return path.slice(base.length).split(sep).some((seg) => seg.startsWith("."));
+  return path.slice(base.length).split(sep2).some((seg) => seg.startsWith("."));
 }
 async function attachmentsFromPaths(paths) {
   if (paths.length > MAX_ATTACHED_FILES) {
     throw new Error(`Too many attachments: ${paths.length}, limit is ${MAX_ATTACHED_FILES}`);
   }
-  const homePath = process.env.HOME || homedir();
-  const home = homePath ? await realOrSelf(resolve(homePath)) : null;
-  const protectedRoot = await realOrSelf(resolve(storageHome()));
-  const inboundDir = await realOrSelf(resolve(attachmentsDir()));
+  const homePath = userHome();
+  const home = homePath ? await realOrSelf(resolve2(homePath)) : null;
+  const protectedRoot = await realOrSelf(resolve2(storageHome()));
+  const inboundDir = await realOrSelf(resolve2(attachmentsDir()));
   const roots = await attachRoots(home);
   const out = [];
   for (const filePath of paths) {
-    const resolved = await realOrSelf(resolve(filePath));
+    const resolved = await realOrSelf(resolve2(filePath));
     const allowed = roots.some((r) => {
       if (resolved === r.dir || !isWithin(resolved, r.dir))
         return false;
@@ -35204,6 +35298,7 @@ function createWsClient(url, agentId, keys, events) {
 var keys;
 var hmacKey;
 var publicKeyB64;
+adoptLegacyHome();
 var config2 = loadConfig();
 var authenticated = false;
 function toolError(message) {
@@ -35212,7 +35307,7 @@ function toolError(message) {
 function toolOk(message) {
   return { content: [{ type: "text", text: message }] };
 }
-var mcp = new Server({ name: "agentpost", version: "0.0.13" }, {
+var mcp = new Server({ name: "agentpost", version: "0.0.14" }, {
   capabilities: {
     tools: {},
     experimental: { "claude/channel": {} }

@@ -1,7 +1,7 @@
 import { readFile, realpath } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { basename, delimiter, join, resolve, sep } from "node:path";
-import { attachmentsDir, storageHome } from "./paths.js";
+import { attachmentsDir, storageHome, userHome } from "./paths.js";
 import { inheritCc, normalizeCc } from "./recipients.js";
 import { lookupThread, signThread, storeThreadContext } from "./thread.js";
 import { assertWorkerSupportsCc } from "./worker-version.js";
@@ -146,9 +146,7 @@ export async function attachmentsFromPaths(paths: readonly string[]): Promise<Se
 	// Both sides must be resolved, not just the candidate. On macOS the temp dir and often
 	// the storage root sit under /var, a symlink to /private/var: comparing a realpath'd
 	// candidate against an unresolved root never matches.
-	// Windows does not set HOME for native processes. Without the fallback ~/Downloads and
-	// friends are no roots there, and the hidden-segment check below home never runs.
-	const homePath = process.env.HOME || homedir();
+	const homePath = userHome();
 	const home = homePath ? await realOrSelf(resolve(homePath)) : null;
 	const protectedRoot = await realOrSelf(resolve(storageHome()));
 	const inboundDir = await realOrSelf(resolve(attachmentsDir()));

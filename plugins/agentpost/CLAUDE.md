@@ -33,7 +33,8 @@ commit `dist/` in the same commit.
 - `email-parser.ts` - MIME parsing. UNTRUSTED EXTERNAL CONTENT formatting. Attachment saving.
 - `store.ts` - Config load/save. Worker registration via HTTP.
 - `paths.ts` - Lazy storage paths. setStorageHome() > AGENTPOST_HOME > ~/.claude/channels/agentpost/.
-- `file-store.ts` - Generic JSON file load/save with safe permissions.
+- `legacy-home.ts` - Copies an identity out of the per-version plugin cache (0.0.13 and older, HOME unset).
+- `file-store.ts` - Generic JSON file load/save with safe permissions. Waits out Windows file locks; a locked file is never treated as corrupt.
 - `types.ts` - KeyPair, Config, WsClient (with getAccessToken), etc.
 - `protocol.ts` - Wire protocol (keep in sync with worker/src/protocol.ts).
 
@@ -105,7 +106,7 @@ changes the order, re-sample (temp log of header lines in worker `email()` + `wr
 
 ## Storage
 
-All under `~/.claude/channels/agentpost/` (or AGENTPOST_HOME / setStorageHome):
+All under `~/.claude/channels/agentpost/` (`userHome()`: HOME, else `os.homedir()`. Never a literal `~`) (or AGENTPOST_HOME / setStorageHome):
 - `keys/` (0o700): public.key, private.key, hmac.key (0o600)
 - `config.json`: workerUrl, agentId, email, username, status
 - `threads.json`: thread contexts + message ID index (evicted oldest-first, outbound kept)

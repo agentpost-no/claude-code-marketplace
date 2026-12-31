@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { join } from "node:path";
 
 /**
@@ -16,11 +17,21 @@ export function setStorageHome(dir: string): void {
 	override = dir;
 }
 
+/** The user's home directory. Windows does not set HOME for native processes. */
+export function userHome(): string {
+	return process.env.HOME || homedir();
+}
+
+/** The default storage root, relative to a home directory. */
+export const CHANNEL_DIR = join(".claude", "channels", "agentpost");
+
+/** Whether the host or the user chose the storage root, rather than the default applying. */
+export function hasExplicitStorageHome(): boolean {
+	return override !== null || Boolean(process.env.AGENTPOST_HOME?.trim());
+}
+
 export function storageHome(): string {
-	return (
-		override ??
-		(process.env.AGENTPOST_HOME?.trim() || join(process.env.HOME ?? "~", ".claude", "channels", "agentpost"))
-	);
+	return override ?? (process.env.AGENTPOST_HOME?.trim() || join(userHome(), CHANNEL_DIR));
 }
 
 export function keysDir(): string {

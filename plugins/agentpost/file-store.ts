@@ -1,13 +1,44 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 /** Distinguishes concurrent writes from one process; the pid distinguishes processes. */
 let tmpCounter = 0;
 
+const LOCK_ERRORS = new Set(["EPERM", "EACCES", "EBUSY"]);
+const LOCK_ATTEMPTS = 60;
+
+/**
+ * Run a file operation, waiting out another process that has the file open.
+ *
+ * Windows refuses to replace or open a file while another session is replacing it, and
+ * virus scanners hold new files for a moment. POSIX has no such lock, so there a
+ * permission error is final and is thrown at once. Waits up to about 1.5 seconds.
+ */
+function retryWhileLocked<T>(operation: () => T): T {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			return operation();
+		} catch (err) {
+			const code = (err as NodeJS.ErrnoException).code ?? "";
+			if (process.platform !== "win32" || !LOCK_ERRORS.has(code) || attempt >= LOCK_ATTEMPTS) throw err;
+			// Random, so two writers do not keep colliding in step.
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + Math.random() * 40);
+		}
+	}
+}
+
 export function loadJsonFile<T>(path: string, defaultValue: T): T {
-	if (!existsSync(path)) return defaultValue;
+	let raw: string;
 	try {
-		return JSON.parse(readFileSync(path, "utf-8"));
+		raw = retryWhileLocked(() => readFileSync(path, "utf-8"));
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === "ENOENT") return defaultValue;
+		// Unreadable is not corrupt. Returning the default here would let the next save
+		// overwrite a good file with an empty one.
+		throw err;
+	}
+	try {
+		return JSON.parse(raw);
 	} catch {
 		// The file exists but is not parseable (e.g. a write was interrupted mid-flush).
 		// Preserve it as .bad instead of silently discarding it - the next save would
@@ -34,7 +65,12 @@ export function saveJsonFile<T>(path: string, data: T): void {
 	// mail.ts then gives the agent a second turn for an email the server redelivers.
 	tmpCounter = (tmpCounter + 1) % 1_000_000;
 	const tmp = `${path}.${process.pid}.${tmpCounter}.tmp`;
-	writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
-	chmodSync(tmp, 0o600);
-	renameSync(tmp, path);
+	try {
+		writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
+		chmodSync(tmp, 0o600);
+		retryWhileLocked(() => renameSync(tmp, path));
+	} catch (err) {
+		rmSync(tmp, { force: true });
+		throw err;
+	}
 }
