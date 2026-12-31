@@ -260,7 +260,8 @@ export function createMailRuntime(account: AgentpostAccount, cb: MailRuntimeCall
 
 			// A known thread id means this is an answer to mail we hold, so keep the
 			// subject and In-Reply-To chain rather than starting a fresh conversation.
-			if (threadId && lookupThread(threadId)) {
+			const thread = threadId ? lookupThread(threadId) : undefined;
+			if (threadId && thread && staysInThread(thread.to, to, Boolean(attachments?.length))) {
 				const ctx = { ...sendContext(), fromAddress: config.email };
 				const replied = await replyToThread(threadId, text, ctx, undefined, { attachments });
 				return { ...replied, threadId };
@@ -306,6 +307,17 @@ export function createMailRuntime(account: AgentpostAccount, cb: MailRuntimeCall
 			return takeUnread(limit);
 		},
 	};
+}
+
+/**
+ * Whether a channel send may be answered inside the thread it names.
+ *
+ * A reply goes to the thread's own recipient, not to the `to` the host passed. A file must
+ * reach only the person it was addressed to, so with attachments the two have to match;
+ * otherwise it goes to `to` as a new email.
+ */
+export function staysInThread(threadTo: string, to: string, hasAttachments: boolean): boolean {
+	return !hasAttachments || threadTo.trim().toLowerCase() === to.trim().toLowerCase();
 }
 
 /** OpenClaw messages have no subject line, so take one from the body. */
