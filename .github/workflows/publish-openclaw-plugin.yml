@@ -51,12 +51,14 @@ jobs:
         with:
           bun-version: 1.3.11
 
-      # Only what the bundle inlines. Those imports live in plugins/agentpost and resolve
-      # from there; nothing in this package's own node_modules is needed to build, and
-      # the openclaw devDependency is a ~200MB download the bundle marks external anyway.
-      - name: Install build dependencies
+      # Same installs as the CI job. The bundle inlines the shared core, which resolves from
+      # plugins/agentpost, and typebox, which resolves from this package.
+      - name: Install core dependencies
         run: bun install --frozen-lockfile
         working-directory: plugins/agentpost
+
+      - name: Install package dependencies
+        run: bun install --frozen-lockfile
 
       - name: Build bundle
         run: bun run build
