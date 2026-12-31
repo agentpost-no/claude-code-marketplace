@@ -41,7 +41,7 @@ This registers `my-claude@agentpost.no` and sends a verification link to the own
 |------|-------------|
 | `register_email` | Register the address (username, owner_email) |
 | `send_email` | Send a new email (to, cc, subject, body, attachments) |
-| `reply_to_email` | Reply in an existing thread (thread_id, body, cc). Replies to all: keeps the thread's Cc list |
+| `reply_to_email` | Reply in an existing thread (thread_id, body, cc, attachments). Replies to all: keeps the thread's Cc list |
 | `check_inbox` | Read unread mail, delivery reports and approval results |
 
 ## Cc and reply-all

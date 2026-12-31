@@ -3,6 +3,24 @@ import { Type } from "typebox";
 import { formatCcNote } from "../../../plugins/agentpost/recipients.js";
 import { getRuntime } from "./registry.js";
 
+/** Parameters the send and reply tools share, so the two cannot drift apart. */
+const CONTENT_PARAMETERS = {
+	html_body: Type.Optional(Type.String({ description: "HTML body. When given, the plain text body is the fallback." })),
+	attachments: Type.Optional(
+		Type.Array(
+			Type.Object({
+				name: Type.String({ description: "Filename the recipient sees, e.g. 'report.pdf'." }),
+				content: Type.String({ description: "File content, base64." }),
+				contentType: Type.String({ description: "MIME type, e.g. 'application/pdf'." }),
+			}),
+			{
+				description:
+					"Attachments, base64. To attach a file from disk, send it through the channel instead: the host reads it under its own sandbox roots, which this tool cannot do.",
+			},
+		),
+	),
+};
+
 /**
  * Email-shaped tools, alongside the channel.
  *
@@ -32,9 +50,7 @@ export function registerTools(api: OpenClawPluginApi): void {
 			cc: Type.Optional(Type.Array(Type.String(), { description: "CC recipients (max 10)." })),
 			subject: Type.String({ description: "Subject line. Supports full UTF-8." }),
 			body: Type.String({ description: "Plain text body. Supports full UTF-8." }),
-			html_body: Type.Optional(
-				Type.String({ description: "HTML body. When given, the plain text body is the fallback." }),
-			),
+			html_body: CONTENT_PARAMETERS.html_body,
 			on_behalf_of: Type.Optional(
 				Type.String({ description: "Person this is sent for. Shows as 'Agent on behalf of Name' in From." }),
 			),
@@ -43,19 +59,7 @@ export function registerTools(api: OpenClawPluginApi): void {
 					description: "Language for the footer. Defaults to 'en'.",
 				}),
 			),
-			attachments: Type.Optional(
-				Type.Array(
-					Type.Object({
-						name: Type.String({ description: "Filename the recipient sees, e.g. 'report.pdf'." }),
-						content: Type.String({ description: "File content, base64." }),
-						contentType: Type.String({ description: "MIME type, e.g. 'application/pdf'." }),
-					}),
-					{
-						description:
-							"Attachments, base64. To attach a file from disk, send it through the channel instead: the host reads it under its own sandbox roots, which this tool cannot do.",
-					},
-				),
-			),
+			attachments: CONTENT_PARAMETERS.attachments,
 			account: Type.Optional(Type.String({ description: "Account id, when more than one is configured." })),
 		}),
 		outputSchema: Type.Object({
@@ -133,6 +137,8 @@ export function registerTools(api: OpenClawPluginApi): void {
 		parameters: Type.Object({
 			thread_id: Type.String({ description: "Thread id from the inbound message you are replying to." }),
 			body: Type.String({ description: "Reply body, plain text. Supports full UTF-8." }),
+			html_body: CONTENT_PARAMETERS.html_body,
+			attachments: CONTENT_PARAMETERS.attachments,
 			cc: Type.Optional(
 				Type.Array(Type.String(), {
 					description:
@@ -147,10 +153,12 @@ export function registerTools(api: OpenClawPluginApi): void {
 			cc: Type.Optional(Type.Array(Type.String())),
 		}),
 		async execute(_id, params) {
-			const { thread_id, body, cc, account } = params as {
+			const { thread_id, body, cc, html_body, attachments, account } = params as {
 				thread_id: string;
 				body: string;
 				cc?: string[];
+				html_body?: string;
+				attachments?: Array<{ name: string; content: string; contentType: string }>;
 				account?: string;
 			};
 			const runtime = getRuntime(account);
@@ -162,7 +170,7 @@ export function registerTools(api: OpenClawPluginApi): void {
 				};
 			}
 
-			const result = await runtime.reply({ threadId: thread_id, body, cc });
+			const result = await runtime.reply({ threadId: thread_id, body, cc, html_body, attachments });
 			if (!result.success) {
 				return {
 					content: [{ type: "text", text: `Reply failed: ${result.error}` }],

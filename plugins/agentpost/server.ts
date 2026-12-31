@@ -9,7 +9,14 @@ import { formatDeliveryNotification } from "./notice.js";
 import { attachmentsDir, configPath } from "./paths.js";
 import type { DeliveryNotification, EncryptedEmail } from "./protocol.js";
 import { formatCcNote } from "./recipients.js";
-import { attachmentsFromPaths, guardSend, replyToThread, type SendContext, sendNewEmail } from "./send.js";
+import {
+	attachmentsFromPaths,
+	guardSend,
+	replyToThread,
+	type SendAttachment,
+	type SendContext,
+	sendNewEmail,
+} from "./send.js";
 import { getWorkerUrl, loadConfig, register, saveConfig } from "./store.js";
 import { getAllMessageIds, lookupThread } from "./thread.js";
 import type { Config, KeyPair } from "./types.js";
@@ -35,7 +42,7 @@ function toolOk(message: string) {
 
 // --- MCP Server ---
 const mcp = new Server(
-	{ name: "agentpost", version: "0.0.12" },
+	{ name: "agentpost", version: "0.0.13" },
 	{
 		capabilities: {
 			tools: {},
@@ -54,6 +61,33 @@ const mcp = new Server(
 );
 
 // --- Tools ---
+/** Input fields send_email and reply_to_email share, so the two cannot drift apart. */
+const CONTENT_PROPERTIES = {
+	html_body: {
+		type: "string",
+		description: "HTML email body. When provided, sends as HTML with plain text body as fallback.",
+	},
+	attachments: {
+		type: "array",
+		description: "File attachments as base64. Each item: { name, content (base64), contentType }.",
+		items: {
+			type: "object",
+			properties: {
+				name: { type: "string", description: "Filename (e.g. 'report.pdf')" },
+				content: { type: "string", description: "File content as base64" },
+				contentType: { type: "string", description: "MIME type (e.g. 'application/pdf')" },
+			},
+			required: ["name", "content", "contentType"],
+		},
+	},
+	file_paths: {
+		type: "array",
+		description:
+			"Local file paths to attach. Allowed: project dir, cwd, temp dir, received attachments, ~/Downloads, ~/Desktop, ~/Documents, AGENTPOST_ATTACH_DIRS. Hidden files/dirs refused.",
+		items: { type: "string" },
+	},
+};
+
 mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
 	tools: [
 		{
@@ -90,10 +124,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
 					cc: { type: "array", description: "CC recipients (max 10)", items: { type: "string" } },
 					subject: { type: "string", description: "Email subject (UTF-8, supports æøå)" },
 					body: { type: "string", description: "Plain text email body (UTF-8, supports æøå)" },
-					html_body: {
-						type: "string",
-						description: "HTML email body. When provided, sends as HTML with plain text body as fallback.",
-					},
+					html_body: CONTENT_PROPERTIES.html_body,
 					on_behalf_of: {
 						type: "string",
 						description:
@@ -104,25 +135,8 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
 						enum: ["no", "en"],
 						description: "Language for the email footer. 'no' for Norwegian, 'en' for English. Defaults to 'en'.",
 					},
-					attachments: {
-						type: "array",
-						description: "File attachments as base64. Each item: { name, content (base64), contentType }.",
-						items: {
-							type: "object",
-							properties: {
-								name: { type: "string", description: "Filename (e.g. 'report.pdf')" },
-								content: { type: "string", description: "File content as base64" },
-								contentType: { type: "string", description: "MIME type (e.g. 'application/pdf')" },
-							},
-							required: ["name", "content", "contentType"],
-						},
-					},
-					file_paths: {
-						type: "array",
-						description:
-							"Local file paths to attach. Allowed: project dir, cwd, temp dir, received attachments, ~/Downloads, ~/Desktop, ~/Documents, AGENTPOST_ATTACH_DIRS. Hidden files/dirs refused.",
-						items: { type: "string" },
-					},
+					attachments: CONTENT_PROPERTIES.attachments,
+					file_paths: CONTENT_PROPERTIES.file_paths,
 				},
 				required: ["to", "subject", "body"],
 			},
@@ -149,12 +163,15 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
 		{
 			name: "reply_to_email",
 			description:
-				"Reply to an existing email thread. Replies to all: the thread's Cc list is kept (the result lists who got it). Supports full UTF-8 (including æ, ø, å).",
+				"Reply to an existing email thread. Replies to all: the thread's Cc list is kept (the result lists who got it). Takes HTML and attachments like send_email. Supports full UTF-8 (including æ, ø, å).",
 			inputSchema: {
 				type: "object" as const,
 				properties: {
 					thread_id: { type: "string", description: "Thread ID from the original email notification" },
 					body: { type: "string", description: "Plain text reply body (UTF-8, supports æøå)" },
+					html_body: CONTENT_PROPERTIES.html_body,
+					attachments: CONTENT_PROPERTIES.attachments,
+					file_paths: CONTENT_PROPERTIES.file_paths,
 					cc: {
 						type: "array",
 						description:
@@ -306,13 +323,11 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
 				file_paths?: string[];
 			};
 
-			let allAttachments = [...(attachments ?? [])];
-			if (file_paths?.length) {
-				try {
-					allAttachments = [...allAttachments, ...(await attachmentsFromPaths(file_paths))];
-				} catch (err) {
-					return toolError(err instanceof Error ? err.message : String(err));
-				}
+			let allAttachments: SendAttachment[];
+			try {
+				allAttachments = await collectAttachments(attachments, file_paths);
+			} catch (err) {
+				return toolError(err instanceof Error ? err.message : String(err));
 			}
 
 			const blocked = guardSend(to, config.email, (m) => console.error(`[agentpost] ${m}`));
@@ -344,12 +359,30 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
 		}
 
 		case "reply_to_email": {
-			const { thread_id, body, cc } = args as { thread_id: string; body: string; cc?: string[] };
+			const { thread_id, body, cc, html_body, attachments, file_paths } = args as {
+				thread_id: string;
+				body: string;
+				cc?: string[];
+				html_body?: string;
+				attachments?: SendAttachment[];
+				file_paths?: string[];
+			};
 			const thread = lookupThread(thread_id);
+
+			let allAttachments: SendAttachment[];
+			try {
+				allAttachments = await collectAttachments(attachments, file_paths);
+			} catch (err) {
+				return toolError(err instanceof Error ? err.message : String(err));
+			}
+
 			const blocked = thread ? guardSend(thread.to, config.email, (m) => console.error(`[agentpost] ${m}`)) : null;
 			if (blocked) return toolError(blocked.error);
 
-			const result = await replyToThread(thread_id, body, { ...sendContext(config), fromAddress: config.email }, cc);
+			const result = await replyToThread(thread_id, body, { ...sendContext(config), fromAddress: config.email }, cc, {
+				html_body,
+				attachments: allAttachments,
+			});
 
 			if (result.success) {
 				if (result.status === "awaiting_approval") {
@@ -452,6 +485,12 @@ async function pollForActivation(cfg: Config) {
 	} catch (err) {
 		return toolError(`Status check failed: ${err instanceof Error ? err.message : String(err)}`);
 	}
+}
+
+// --- Attachments ---
+/** Base64 blobs and local files as one list. Throws when a path is refused or unreadable. */
+async function collectAttachments(blobs?: SendAttachment[], paths?: string[]): Promise<SendAttachment[]> {
+	return [...(blobs ?? []), ...(paths?.length ? await attachmentsFromPaths(paths) : [])];
 }
 
 // --- Send context ---

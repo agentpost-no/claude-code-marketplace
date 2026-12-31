@@ -1,5 +1,5 @@
 import { readFile, realpath } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, join, resolve, sep } from "node:path";
 import { attachmentsDir, storageHome } from "./paths.js";
 import { inheritCc, normalizeCc } from "./recipients.js";
@@ -146,7 +146,10 @@ export async function attachmentsFromPaths(paths: readonly string[]): Promise<Se
 	// Both sides must be resolved, not just the candidate. On macOS the temp dir and often
 	// the storage root sit under /var, a symlink to /private/var: comparing a realpath'd
 	// candidate against an unresolved root never matches.
-	const home = process.env.HOME ? await realOrSelf(resolve(process.env.HOME)) : null;
+	// Windows does not set HOME for native processes. Without the fallback ~/Downloads and
+	// friends are no roots there, and the hidden-segment check below home never runs.
+	const homePath = process.env.HOME || homedir();
+	const home = homePath ? await realOrSelf(resolve(homePath)) : null;
 	const protectedRoot = await realOrSelf(resolve(storageHome()));
 	const inboundDir = await realOrSelf(resolve(attachmentsDir()));
 	const roots = await attachRoots(home);
@@ -330,6 +333,9 @@ export async function sendNewEmail(
 	return { ...result, cc: ccOut.cc, threadId };
 }
 
+/** What a reply can carry besides its plain text. */
+export type ReplyContent = Pick<SendParams, "html_body" | "attachments">;
+
 /**
  * Reply inside an existing thread, keeping In-Reply-To so the mail client threads it.
  *
@@ -343,6 +349,7 @@ export async function replyToThread(
 	body: string,
 	ctx: SendContext & { fromAddress: string },
 	cc?: readonly string[] | null,
+	content: ReplyContent = {},
 ): Promise<SendResult & { to?: string; subject?: string }> {
 	const thread = lookupThread(threadId);
 	if (!thread) return { success: false, error: `Thread not found: ${threadId}` };
@@ -365,6 +372,8 @@ export async function replyToThread(
 			...ccOut,
 			subject,
 			body,
+			...(content.html_body ? { html_body: content.html_body } : {}),
+			...(content.attachments?.length ? { attachments: content.attachments } : {}),
 			custom_headers: {
 				"X-Agentpost-Thread-Id": threadId,
 				...(thread.messageId ? { "In-Reply-To": thread.messageId } : {}),

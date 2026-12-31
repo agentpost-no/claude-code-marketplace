@@ -19,7 +19,7 @@ commit `dist/` in the same commit.
 
 ## Files
 
-- `server.ts` - MCP server. Tools: register_email, send_email (with file_paths, cc), reply_to_email (cc), check_inbox, block_sender, unblock_sender.
+- `server.ts` - MCP server. Tools: register_email, send_email and reply_to_email (both with html_body, attachments, file_paths, cc), check_inbox, block_sender, unblock_sender.
 - `blocks.ts` - blockSender/unblockSender: Bearer REST to worker `/api/agents/:name/blocks`. 404 without JSON = old worker.
 - `mail.ts` - Host-independent inbound pipeline: decrypt, parse, persist, deliver, ack.
 - `send.ts` - REST send, sendNewEmail (signs a thread id), replyToThread. Resolves cc for every host.
@@ -61,7 +61,8 @@ authenticate against a worker that does not yet send the tag.
 ## Sending
 
 - REST POST to `/api/agents/:name/send` with Bearer token
-- JSON for text-only, multipart FormData for file attachments
+- Always JSON; attachments go as base64 in the body. There is no multipart path.
+- `html_body`, `attachments`, `file_paths`: same on send_email and reply_to_email (`CONTENT_PROPERTIES` in server.ts).
 - `file_paths` parameter: reads local files, auto-detects MIME type. Allowlist of roots (`attachRoots` in send.ts). Implicit: CLAUDE_PROJECT_DIR, cwd, tmpdir, ~/Downloads|Desktop|Documents - hidden segment anywhere below $HOME refused. Explicit: inbound attachments, `AGENTPOST_ATTACH_DIRS` - hidden segments checked below the root only. Roots equal to / or $HOME or its ancestors dropped. Credential filenames and storage home (except attachments/) refused. Claude Code runs the server with cwd = plugin cache in ~/.claude; the project only comes via CLAUDE_PROJECT_DIR.
 - `attachments` parameter: base64 blobs for programmatic content
 - `cc` parameter (send_email, reply_to_email): max 10 after dedupe. Bad syntax or CR/LF/`<>",;`/whitespace
