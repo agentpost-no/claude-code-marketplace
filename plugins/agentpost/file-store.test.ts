@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadJsonFile, saveJsonFile } from "./file-store.js";
@@ -24,6 +24,15 @@ describe("saveJsonFile", () => {
 		expect(readdirSync(dir).filter((f) => f.endsWith(".tmp"))).toEqual([]);
 	});
 
+	it("keeps a file it cannot read instead of resetting it", () => {
+		// A directory stands in for "exists but unreadable" on every platform.
+		const path = join(dir, "unreadable.json");
+		mkdirSync(path);
+		expect(() => loadJsonFile(path, {})).toThrow();
+		expect(readdirSync(dir)).toContain("unreadable.json");
+		expect(readdirSync(dir)).not.toContain("unreadable.json.bad");
+	});
+
 	it("survives concurrent writers from separate processes", async () => {
 		const path = join(dir, "concurrent.json");
 		const script = join(dir, "writer.ts");
@@ -42,7 +51,7 @@ for (let i = 0; i < 40; i++) saveJsonFile(target, { tag, i, payload });
 			["big", "small"].map(
 				(tag) =>
 					new Promise<void>((resolve, reject) => {
-						const proc = Bun.spawn(["bun", script, path, tag], { stdout: "ignore", stderr: "pipe" });
+						const proc = Bun.spawn([process.execPath, script, path, tag], { stdout: "ignore", stderr: "pipe" });
 						proc.exited.then((code) => (code === 0 ? resolve() : reject(new Error(`writer ${tag} exited ${code}`))));
 					}),
 			),

@@ -4,6 +4,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { blockSender, unblockSender } from "./blocks.js";
 import { initSodium, loadOrGenerateHmacKey, loadOrGenerateKeys, toBase64 } from "./crypto.js";
 import { appendInboxEntry, recentEntries, takeUnread, unreadCount } from "./inbox.js";
+import { adoptLegacyHome } from "./legacy-home.js";
 import { type IncomingMailItem, processIncomingEmail } from "./mail.js";
 import { formatDeliveryNotification } from "./notice.js";
 import { attachmentsDir, configPath } from "./paths.js";
@@ -28,6 +29,7 @@ let keys: KeyPair;
 let hmacKey: Uint8Array;
 let publicKeyB64: string;
 
+adoptLegacyHome(); // Before anything reads the storage root.
 let config: Config | null = loadConfig();
 let authenticated = false;
 
@@ -42,7 +44,7 @@ function toolOk(message: string) {
 
 // --- MCP Server ---
 const mcp = new Server(
-	{ name: "agentpost", version: "0.0.13" },
+	{ name: "agentpost", version: "0.0.14" },
 	{
 		capabilities: {
 			tools: {},
