@@ -5,7 +5,7 @@ import { getRuntime } from "./registry.js";
 
 /** Parameters the send and reply tools share, so the two cannot drift apart. */
 const CONTENT_PARAMETERS = {
-	html_body: Type.Optional(Type.String({ description: "HTML body. When given, the plain text body is the fallback." })),
+	html_body: Type.Optional(Type.String({ description: "HTML body. When given, the plain text body is the fallback. Show an attached picture in place with <img src=\"cid:photo.png\">, where photo.png is the attachment's filename; data: URIs are blocked by most mail clients." })),
 	attachments: Type.Optional(
 		Type.Array(
 			Type.Object({
