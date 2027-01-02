@@ -3,6 +3,7 @@ import {
 	escapeUntrusted,
 	formatEmailContent,
 	isFromDmarcAligned,
+	nameInlinePictures,
 	parseEmail,
 	saveAttachments,
 } from "./email-parser.js";
@@ -79,6 +80,7 @@ export async function processIncomingEmail(encrypted: EncryptedEmail, deps: Inco
 
 	try {
 		const attachments = saveAttachments(email.attachments, encrypted.receivedAt);
+		email.textBody = nameInlinePictures(email.textBody, email.attachments, attachments);
 		const threadContext = email.inReplyTo ? lookupThread(email.inReplyTo) : null;
 
 		// Key inbound threads on the server-assigned id, never on the sender's own
@@ -108,7 +110,7 @@ export async function processIncomingEmail(encrypted: EncryptedEmail, deps: Inco
 		// reply removes it), but showing it as Cc reads as "I was only copied".
 		const self = encrypted.to.trim().toLowerCase();
 		const shown = email.cc.includes(self) ? { ...email, cc: email.cc.filter((a) => a !== self) } : email;
-		const content = formatEmailContent(shown, threadContext);
+		const content = formatEmailContent(shown, threadContext, attachments);
 
 		const senderAuthenticated = isFromDmarcAligned(email.from, email.authResults);
 		const meta: Record<string, string> = {

@@ -15,7 +15,7 @@ const CONTENT_PARAMETERS = {
 			}),
 			{
 				description:
-					"Attachments, base64. To attach a file from disk, send it through the channel instead: the host reads it under its own sandbox roots, which this tool cannot do.",
+					"Attachments, base64. To show a picture inside the text, also put <img src=\"cid:NAME\"> in html_body, where NAME is the item's name. To attach a file from disk, send it through the channel instead: the host reads it under its own sandbox roots, which this tool cannot do.",
 			},
 		),
 	),

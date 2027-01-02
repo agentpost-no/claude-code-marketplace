@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import PostalMime, { type Address } from "postal-mime";
 import TurndownService from "turndown";
 import { attachmentsDir } from "./paths.js";
@@ -13,6 +13,16 @@ const turndown = new TurndownService({
 	linkStyle: "inlined",
 });
 turndown.remove(["style", "script", "head", "meta", "title"]);
+// A picture embedded as a data: URI would otherwise put its whole base64 in the body text.
+turndown.addRule("dataImage", {
+	filter: (node) => node.nodeName === "IMG" && /^\s*data:/i.test(node.getAttribute("src") ?? ""),
+	replacement: (_content, node) => {
+		const el = node as unknown as { getAttribute(name: string): string | null };
+		const alt = (el.getAttribute("alt") ?? "").replace(/[\s[\]\\]+/g, " ").trim();
+		const type = /^\s*data:([\w.+-]+\/[\w.+-]+)/i.exec(el.getAttribute("src") ?? "")?.[1] ?? "picture";
+		return `![${alt}](embedded ${type.slice(0, 60)}, content left out)`;
+	},
+});
 
 function htmlToMarkdown(html: string): string {
 	try {
@@ -22,6 +32,37 @@ function htmlToMarkdown(html: string): string {
 			.trim();
 	} catch {
 		return html.replace(/<[^>]*>/g, "");
+	}
+}
+
+/**
+ * Point `cid:` pictures in the body at the files they were saved as.
+ *
+ * Mail clients often give every pasted picture the same name (image.png), so the saved
+ * name is used: it is unique, and already reduced to [A-Za-z0-9._-]. `saved` is
+ * saveAttachments' result for the same list, in the same order. A reference that matches
+ * no attachment is left as it was.
+ */
+export function nameInlinePictures(body: string, attachments: ParsedAttachment[], saved: AttachmentInfo[]): string {
+	const names = new Map<string, string>();
+	for (const [i, a] of attachments.entries()) {
+		const file = saved[i];
+		if (a.contentId && file && !names.has(a.contentId)) names.set(a.contentId, basename(file.savedPath));
+	}
+	if (names.size === 0) return body;
+	// Turndown backslash-escapes <, >, ( and ) in a link target.
+	return body.replace(/\]\(cid:((?:\\.|[^)\s\\])+)/gi, (whole, ref: string) => {
+		const id = ref.replace(/\\(.)/g, "$1");
+		const name = names.get(id) ?? names.get(percentDecode(id));
+		return name ? `](${name}` : whole;
+	});
+}
+
+function percentDecode(s: string): string {
+	try {
+		return decodeURIComponent(s);
+	} catch {
+		return s;
 	}
 }
 
@@ -162,15 +203,17 @@ export async function parseEmail(rawMime: Uint8Array): Promise<ParsedEmail> {
 		const buf = normalizeAttachmentContent(a.content);
 		const mime = a.mimeType ?? "application/octet-stream";
 		const ext = mime.split("/")[1] ?? "bin";
+		const contentId = a.contentId?.replace(/[<>]/g, "").trim() || undefined;
 		let filename = a.filename;
-		if (!filename && a.contentId) {
-			filename = `inline-${a.contentId.replace(/[<>]/g, "")}.${ext}`;
+		if (!filename && contentId) {
+			filename = `inline-${contentId}.${ext}`;
 		}
 		if (!filename) {
 			filename = a.mimeType ? `attachment-${i}.${ext}` : "unnamed";
 		}
 		return {
 			filename,
+			contentId,
 			mimeType: mime,
 			content: buf,
 			size: buf.byteLength,
@@ -234,7 +277,12 @@ function addressLine(label: string, list: unknown, max: number): string[] {
 	return joined ? [`${label}: ${joined.slice(0, max)}`] : [];
 }
 
-export function formatEmailContent(email: ParsedEmail, threadContext?: ThreadContext | null): string {
+/** `saved` is saveAttachments' result for email.attachments; with it, each line says where the file is. */
+export function formatEmailContent(
+	email: ParsedEmail,
+	threadContext?: ThreadContext | null,
+	saved: AttachmentInfo[] = [],
+): string {
 	const nonce = crypto.randomUUID().slice(0, 8);
 	const parts: string[] = [];
 
@@ -293,8 +341,9 @@ export function formatEmailContent(email: ParsedEmail, threadContext?: ThreadCon
 
 	if (email.attachments.length > 0) {
 		parts.push("Attachments:");
-		for (const a of email.attachments) {
-			parts.push(`  - ${escapeUntrusted(a.filename)} (${escapeUntrusted(a.mimeType)}, ${a.size} bytes)`);
+		for (const [i, a] of email.attachments.entries()) {
+			const where = saved[i] ? `, saved as ${escapeUntrusted(saved[i].savedPath)}` : "";
+			parts.push(`  - ${escapeUntrusted(a.filename)} (${escapeUntrusted(a.mimeType)}, ${a.size} bytes)${where}`);
 		}
 		parts.push("");
 	}

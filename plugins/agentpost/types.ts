@@ -46,6 +46,8 @@ export interface EmailLink {
 
 export interface ParsedAttachment {
 	filename: string;
+	/** Content-ID without its angle brackets: what `cid:` in the HTML body refers to. */
+	contentId?: string;
 	mimeType: string;
 	content: Uint8Array;
 	size: number;
