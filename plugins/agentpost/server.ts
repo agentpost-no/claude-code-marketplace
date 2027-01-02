@@ -44,7 +44,7 @@ function toolOk(message: string) {
 
 // --- MCP Server ---
 const mcp = new Server(
-	{ name: "agentpost", version: "0.0.15" },
+	{ name: "agentpost", version: "0.0.16" },
 	{
 		capabilities: {
 			tools: {},
@@ -71,7 +71,7 @@ const CONTENT_PROPERTIES = {
 	},
 	attachments: {
 		type: "array",
-		description: "File attachments as base64. Each item: { name, content (base64), contentType }.",
+		description: "File attachments as base64. Each item: { name, content (base64), contentType }. To show a picture inside the text, also put <img src=\"cid:NAME\"> in html_body, where NAME is the item's name.",
 		items: {
 			type: "object",
 			properties: {
@@ -85,7 +85,7 @@ const CONTENT_PROPERTIES = {
 	file_paths: {
 		type: "array",
 		description:
-			"Local file paths to attach. Allowed: project dir, cwd, temp dir, received attachments, ~/Downloads, ~/Desktop, ~/Documents, AGENTPOST_ATTACH_DIRS. Hidden files/dirs refused.",
+			"Local file paths to attach. Allowed: project dir, cwd, temp dir, received attachments, ~/Downloads, ~/Desktop, ~/Documents, AGENTPOST_ATTACH_DIRS. Hidden files/dirs refused. To show a picture inside the text, also put <img src=\"cid:NAME\"> in html_body, where NAME is the filename without the folder: /tmp/chart.png is cid:chart.png.",
 		items: { type: "string" },
 	},
 };
