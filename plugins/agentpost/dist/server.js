@@ -35301,7 +35301,7 @@ function toolError(message) {
 function toolOk(message) {
   return { content: [{ type: "text", text: message }] };
 }
-var mcp = new Server({ name: "agentpost", version: "0.0.14" }, {
+var mcp = new Server({ name: "agentpost", version: "0.0.15" }, {
   capabilities: {
     tools: {},
     experimental: { "claude/channel": {} }
@@ -35319,7 +35319,7 @@ var mcp = new Server({ name: "agentpost", version: "0.0.14" }, {
 var CONTENT_PROPERTIES = {
   html_body: {
     type: "string",
-    description: "HTML email body. When provided, sends as HTML with plain text body as fallback."
+    description: `HTML email body. When provided, sends as HTML with plain text body as fallback. Show an attached picture in place with <img src="cid:photo.png">, where photo.png is the attachment's filename; data: URIs are blocked by most mail clients.`
   },
   attachments: {
     type: "array",

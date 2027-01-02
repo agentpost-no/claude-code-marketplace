@@ -66,6 +66,7 @@ authenticate against a worker that does not yet send the tag.
 - `html_body`, `attachments`, `file_paths`: same on send_email and reply_to_email (`CONTENT_PROPERTIES` in server.ts).
 - `file_paths` parameter: reads local files, auto-detects MIME type. Allowlist of roots (`attachRoots` in send.ts). Implicit: CLAUDE_PROJECT_DIR, cwd, tmpdir, ~/Downloads|Desktop|Documents - hidden segment anywhere below $HOME refused. Explicit: inbound attachments, `AGENTPOST_ATTACH_DIRS` - hidden segments checked below the root only. Roots equal to / or $HOME or its ancestors dropped. Credential filenames and storage home (except attachments/) refused. Claude Code runs the server with cwd = plugin cache in ~/.claude; the project only comes via CLAUDE_PROJECT_DIR.
 - `attachments` parameter: base64 blobs for programmatic content
+- Inline pictures: `<img src="cid:<attachment name>">` in `html_body`. Resolved by the worker (`worker/src/agent/html.ts`), which rejects a name that is not attached.
 - `cc` parameter (send_email, reply_to_email): max 10 after dedupe. Bad syntax or CR/LF/`<>",;`/whitespace
   = error. Own address, `to` and duplicates dropped silently. Mirrors worker `normalizeCc`.
 
